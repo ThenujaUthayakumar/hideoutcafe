@@ -474,21 +474,36 @@ require_once __DIR__ . '/includes/sidebar.php';
 
         <!-- KPI Strip -->
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
-                <span class="text-[10px] font-bold text-stone-400 uppercase">Total Sales</span>
-                <div class="text-lg font-black text-red-400 mt-0.5"><?= $currency ?> <?= number_format($dailySummary['total_sales'] ?? 0, 2) ?></div>
+            <div data-order-summary-card class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-bold text-stone-400 uppercase">Total Sales</span>
+                    <button type="button" data-order-summary-toggle data-label="Total Sales" aria-label="Show Total Sales" title="Show Total Sales" aria-pressed="false" class="inline-flex items-center justify-center rounded-lg p-1 text-stone-400 transition hover:bg-stone-800 hover:text-white">
+                        <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <div data-order-summary-value aria-hidden="true" class="text-lg font-black text-red-400 mt-0.5 select-none blur-sm transition-all"><?= $currency ?> <?= number_format($dailySummary['total_sales'] ?? 0, 2) ?></div>
             </div>
-            <div class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
-                <span class="text-[10px] font-bold text-stone-400 uppercase">Total Orders</span>
-                <div class="text-lg font-black text-white mt-0.5"><?= (int)($dailySummary['total_count'] ?? 0) ?></div>
+            <div data-order-summary-card class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-bold text-stone-400 uppercase">Total Orders</span>
+                    <button type="button" data-order-summary-toggle data-label="Total Orders" aria-label="Show Total Orders" title="Show Total Orders" aria-pressed="false" class="inline-flex items-center justify-center rounded-lg p-1 text-stone-400 transition hover:bg-stone-800 hover:text-white">
+                        <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <div data-order-summary-value aria-hidden="true" class="text-lg font-black text-white mt-0.5 select-none blur-sm transition-all"><?= (int)($dailySummary['total_count'] ?? 0) ?></div>
             </div>
             <div class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
                 <span class="text-[10px] font-bold text-stone-400 uppercase">Discounts Given</span>
                 <div class="text-lg font-black text-rose-400 mt-0.5">-<?= $currency ?> <?= number_format($dailySummary['total_discount'] ?? 0, 2) ?></div>
             </div>
-            <div class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
-                <span class="text-[10px] font-bold text-stone-400 uppercase">Net Amount</span>
-                <div class="text-lg font-black text-white mt-0.5"><?= $currency ?> <?= number_format($netAmount, 2) ?></div>
+            <div data-order-summary-card class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-bold text-stone-400 uppercase">Net Amount</span>
+                    <button type="button" data-order-summary-toggle data-label="Net Amount" aria-label="Show Net Amount" title="Show Net Amount" aria-pressed="false" class="inline-flex items-center justify-center rounded-lg p-1 text-stone-400 transition hover:bg-stone-800 hover:text-white">
+                        <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <div data-order-summary-value aria-hidden="true" class="text-lg font-black text-white mt-0.5 select-none blur-sm transition-all"><?= $currency ?> <?= number_format($netAmount, 2) ?></div>
             </div>
         </div>
 
@@ -698,6 +713,23 @@ let activeGridPaymentTotal = 0;
 const gridPaymentCurrency = <?= json_encode($currency) ?>;
 const gridPaymentBaseUrl = <?= json_encode(rtrim(BASE_URL, '/')) ?>;
 let paymentCustomerSearchSequence = 0;
+
+document.querySelectorAll('[data-order-summary-toggle]').forEach(button => {
+    button.addEventListener('click', function () {
+        const isVisible = this.getAttribute('aria-pressed') !== 'true';
+        const card = this.closest('[data-order-summary-card]');
+        const value = card.querySelector('[data-order-summary-value]');
+        const label = `${isVisible ? 'Hide' : 'Show'} ${this.dataset.label}`;
+
+        this.setAttribute('aria-pressed', String(isVisible));
+        this.setAttribute('aria-label', label);
+        this.setAttribute('title', label);
+        this.querySelector('i').className = `fa-solid ${isVisible ? 'fa-eye-slash' : 'fa-eye'}`;
+        value.classList.toggle('blur-sm', !isVisible);
+        value.classList.toggle('select-none', !isVisible);
+        value.setAttribute('aria-hidden', String(!isVisible));
+    });
+});
 
 function openOrderPaymentModal(button) {
     const form = document.getElementById('order-payment-form');
