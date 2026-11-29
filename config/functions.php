@@ -226,6 +226,49 @@ function ensureCustomerDobSchema(): void {
     }
 }
 
+function normalizeCustomerDob($value): ?string {
+    $value = sanitize($value);
+    if ($value === '') {
+        return null;
+    }
+
+    if (!preg_match('/^(\\d{4})-(\\d{2})-(\\d{2})$/', $value, $parts)) {
+        throw new InvalidArgumentException('Enter a valid date of birth using a 4-digit year.');
+    }
+
+    $year = (int)$parts[1];
+    $month = (int)$parts[2];
+    $day = (int)$parts[3];
+    if ($year < 1900 || $year > (int)date('Y') || !checkdate($month, $day, $year)) {
+        throw new InvalidArgumentException('Enter a valid date of birth using a 4-digit year.');
+    }
+
+    return sprintf('%04d-%02d-%02d', $year, $month, $day);
+}
+
+function validateOrderDiscount(string $discountType, float $discountValue, float $eligibleSubtotal, float $minimumPayable): void {
+    $discountValue = max(0, $discountValue);
+    if (!in_array($discountType, ['percentage', 'fixed'], true)) {
+        throw new InvalidArgumentException('Select a valid discount mode.');
+    }
+    if ($eligibleSubtotal <= 0) {
+        throw new InvalidArgumentException('Discount cannot make the bill amount zero.');
+    }
+
+    if ($discountType === 'percentage') {
+        if ($discountValue >= 100) {
+            throw new InvalidArgumentException('Discount must leave an amount greater than zero.');
+        }
+    } else {
+        $maximumFixedDiscount = max(0, $eligibleSubtotal - $minimumPayable);
+        if ($discountValue > $maximumFixedDiscount + 0.009) {
+            throw new InvalidArgumentException(
+                'Fixed discount is too high. The bill must remain at least ' . number_format($minimumPayable, 2) . '.'
+            );
+        }
+    }
+}
+
 function ensureCategoryWebsiteStatusSchema(): void {
     static $checked = false;
     if ($checked) return;

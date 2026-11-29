@@ -201,15 +201,7 @@ require_once __DIR__ . '/includes/header.php';
                     <span id="pos-subtotal" class="font-bold text-white"><?= $currency ?> 0.00</span>
                 </div>
                 <div class="flex justify-between text-stone-400 font-medium">
-                    <span>Promotion Discount:</span>
-                    <span id="pos-promotion-discount" class="font-bold text-emerald-400">-<?= $currency ?> 0.00</span>
-                </div>
-                <div class="flex justify-between text-stone-400 font-medium">
-                    <span>Normal Discount:</span>
-                    <span id="pos-normal-discount" class="font-bold text-rose-400">-<?= $currency ?> 0.00</span>
-                </div>
-                <div class="flex justify-between text-stone-500 font-medium">
-                    <span>Total Discount:</span>
+                    <span>Discount:</span>
                     <span id="pos-total-discount" class="font-bold text-rose-400">-<?= $currency ?> 0.00</span>
                 </div>
                 <div class="border-t border-stone-800 pt-2 flex justify-between items-center text-base font-black text-white">
@@ -334,7 +326,7 @@ require_once __DIR__ . '/includes/header.php';
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-stone-300 mb-1">Date of Birth (Optional)</label>
-                    <input type="date" id="new_cust_dob" class="w-full px-3.5 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
+                    <input type="date" id="new_cust_dob" min="1900-01-01" max="<?= date('Y-m-d') ?>" class="w-full px-3.5 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
                 </div>
                 <button type="submit" class="w-full py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs shadow-md shadow-red-900/40 transition">Save & Assign Customer</button>
             </form>
@@ -368,7 +360,7 @@ require_once __DIR__ . '/includes/header.php';
             </div>
             <div>
                 <label class="block text-xs font-bold text-stone-300 mb-1">Discount Value</label>
-                <input type="number" step="0.01" min="0" id="discount_val_input" value="0" class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-base font-bold text-white">
+                <input type="number" step="0.01" min="0" max="99.99" id="discount_val_input" value="0" class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-base font-bold text-white">
             </div>
         </div>
         <div class="flex gap-2">
@@ -464,7 +456,27 @@ require_once __DIR__ . '/includes/header.php';
   });
 
   function applyDiscountSettings() {
-        PosApp.state.promotionId = document.getElementById('promotion_select').value;
+    const calc = PosApp.getCalculations();
+    const discountType = document.getElementById('discount_type_select').value;
+    const discountValue = parseFloat(document.getElementById('discount_val_input').value) || 0;
+    if (discountValue > 0 && calc.eligibleSubtotal <= 0) {
+      Toast.error('Discount cannot make the bill amount zero');
+      return;
+    }
+    if (discountType === 'percentage' && discountValue >= 100) {
+      Toast.error('Discount must leave an amount greater than zero');
+      return;
+    }
+    if (discountType === 'fixed') {
+      const minimumPayable = calc.minimumEligibleLine || 0.01;
+      const maximumFixedDiscount = Math.max(0, calc.eligibleSubtotal - minimumPayable);
+      if (discountValue > maximumFixedDiscount + 0.009) {
+        Toast.error(`Fixed discount is too high. Minimum payable: ${calc.minimumEligibleLine ? calc.minimumEligibleLine.toFixed(2) : '0.01'}`);
+        return;
+      }
+    }
+
+    PosApp.state.promotionId = document.getElementById('promotion_select').value;
     PosApp.state.discountType = document.getElementById('discount_type_select').value;
     PosApp.state.discountValue = parseFloat(document.getElementById('discount_val_input').value) || 0;
     PosApp.renderCart();

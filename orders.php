@@ -10,6 +10,8 @@ $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? 'Rs.';
 $currentUser = currentUser();
 $isCashier = hasRole(ROLE_CASHIER);
+ensurePromotionsSchema();
+$activePaymentPromotions = getActivePromotions();
 $paymentCustomers = db()->fetchAll(
     "SELECT id, name, phone, dob, loyalty_points
      FROM customers
@@ -67,6 +69,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
         $customerNameInput = $_POST['customer_name'] ?? '';
         $customerPhoneInput = $_POST['customer_phone'] ?? '';
         $customerDobInput = $_POST['customer_dob'] ?? '';
+        $discountTypeInput = sanitize($_POST['discount_type'] ?? 'percentage');
+        $discountValueInput = $_POST['discount_value'] ?? '0';
+        $promotionIdInput = (int)($_POST['promotion_id'] ?? 0);
+        $discountApplied = ($_POST['discount_applied'] ?? '0') === '1';
         if (!is_string($customerNameInput) || !is_string($customerPhoneInput) || !is_string($customerDobInput)) {
             throw new Exception('Enter valid customer details.');
         }
@@ -105,14 +111,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
             if (strlen($customerNameInput) > 400 || strlen($customerPhoneInput) > 25) {
                 throw new Exception('Customer name or phone number is too long.');
             }
-            if ($customerDobInput !== '') {
-                if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $customerDobInput)) {
-                    throw new Exception('Enter a valid date of birth.');
-                }
-                [$dobYear, $dobMonth, $dobDay] = array_map('intval', explode('-', $customerDobInput));
-                if (!checkdate($dobMonth, $dobDay, $dobYear)) {
-                    throw new Exception('Enter a valid date of birth.');
-                }
+            try {
+                $customerDobInput = normalizeCustomerDob($customerDobInput);
+            } catch (InvalidArgumentException $e) {
+                throw new Exception($e->getMessage());
             }
 
             $customer = $db->fetchOne(
@@ -144,6 +146,142 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
         }
 
         $grandTotal = (float)$order['grand_total'];
+
+        if (!$discountApplied) {
+            $grandTotal = (float)$order['grand_total'];
+        } else {
+        if (!is_numeric($discountValueInput)) {
+            throw new Exception('Enter a valid discount value.');
+        }
+        if (!in_array($discountTypeInput, ['percentage', 'fixed'], true)) {
+            throw new Exception('Select a valid discount mode.');
+        }
+
+        $discountValue = max(0, (float)$discountValueInput);
+        $subtotal = (float)$order['subtotal'];
+        $paymentItems = $db->fetchAll(
+            "SELECT id, subtotal, promotion_discount FROM order_items WHERE order_id = :order_id",
+            [':order_id' => $orderId]
+        );
+        $productPromotionDiscount = 0.0;
+        $eligibleSubtotal = 0.0;
+        $minimumEligibleLine = 0.0;
+        foreach ($paymentItems as $paymentItem) {
+            $itemSubtotal = (float)$paymentItem['subtotal'];
+            $itemProductDiscount = (float)($paymentItem['promotion_discount'] ?? 0);
+            $productPromotionDiscount += $itemProductDiscount;
+            $eligibleSubtotal += max(0, $itemSubtotal - $itemProductDiscount);
+            $itemEligible = max(0, $itemSubtotal - $itemProductDiscount);
+            if ($itemEligible > 0) {
+                $minimumEligibleLine = $minimumEligibleLine <= 0
+                    ? $itemEligible
+                    : min($minimumEligibleLine, $itemEligible);
+            }
+        }
+        if (count($paymentItems) === 0) {
+            $eligibleSubtotal = max(0, $subtotal - $productPromotionDiscount);
+        }
+
+        validateOrderDiscount(
+            $discountTypeInput,
+            $discountValue,
+            $eligibleSubtotal,
+            $minimumEligibleLine > 0 ? $minimumEligibleLine : 0.01
+        );
+        $normalDiscount = $discountTypeInput === 'percentage'
+            ? ($eligibleSubtotal * $discountValue) / 100
+            : $discountValue;
+        $normalDiscount = min($eligibleSubtotal, max(0, $normalDiscount));
+
+        $standalonePromotionDiscount = 0.0;
+        if ($promotionIdInput > 0) {
+            $promotion = $db->fetchOne(
+                "SELECT * FROM promotions
+                 WHERE id = :id AND status = 'active'
+                   AND (start_at IS NULL OR start_at <= NOW())
+                   AND (end_at IS NULL OR end_at >= NOW())
+                   AND (day_of_week IS NULL OR day_of_week = WEEKDAY(NOW()) + 1)",
+                [':id' => $promotionIdInput]
+            );
+            if ($promotion) {
+                $promotionQualifies = $promotion['promotion_type'] !== 'minimum_spend'
+                    || $subtotal >= (float)$promotion['minimum_spend'];
+                if ($promotion['promotion_type'] === 'loyalty') {
+                    $selectedLoyaltyPoints = $customerId ? (float)($db->fetchOne(
+                        "SELECT loyalty_points FROM customers WHERE id = :id",
+                        [':id' => $customerId]
+                    )['loyalty_points'] ?? 0) : 0;
+                    $promotionQualifies = $selectedLoyaltyPoints >= (float)$promotion['minimum_points'];
+                }
+                if ($promotion['promotion_type'] === 'first_order') {
+                    $promotionQualifies = $customerId
+                        ? !(bool)$db->fetchOne(
+                            "SELECT id FROM orders WHERE customer_id = :customer_id AND id <> :order_id AND payment_status IN ('paid', 'unpaid') AND order_status <> 'cancelled' LIMIT 1",
+                            [':customer_id' => $customerId, ':order_id' => $orderId]
+                        )
+                        : false;
+                }
+                if ($promotionQualifies) {
+                    $standalonePromotionDiscount = $promotion['discount_type'] === 'percentage'
+                        ? ($eligibleSubtotal * (float)$promotion['discount_value']) / 100
+                        : (float)$promotion['discount_value'];
+                    $standalonePromotionDiscount = min($eligibleSubtotal - $normalDiscount, max(0, $standalonePromotionDiscount));
+                }
+            }
+        }
+
+        $promotionDiscount = $productPromotionDiscount + $standalonePromotionDiscount;
+        $discountAmount = $promotionDiscount + $normalDiscount;
+        $netSubtotal = max(0, $subtotal - $discountAmount);
+        if ($minimumEligibleLine > 0 && $netSubtotal + 0.009 < $minimumEligibleLine) {
+            throw new InvalidArgumentException(
+                'Discount is too high. The bill must remain at least ' . number_format($minimumEligibleLine, 2) . '.'
+            );
+        }
+        $taxRate = max(0, (float)(getSettings('tax_rate') ?? 0));
+        $serviceChargeRate = max(0, (float)(getSettings('service_charge') ?? 0));
+        $taxAmount = $netSubtotal * $taxRate / 100;
+        $serviceCharge = $netSubtotal * $serviceChargeRate / 100;
+        $grandTotal = $netSubtotal + $taxAmount + $serviceCharge;
+
+        $db->query(
+            "UPDATE orders
+             SET subtotal = :subtotal,
+                 discount_amount = :discount_amount,
+                 promotion_discount = :promotion_discount,
+                 normal_discount = :normal_discount,
+                 discount_percent = :discount_percent,
+                 tax_amount = :tax_amount,
+                 service_charge = :service_charge,
+                 grand_total = :grand_total
+             WHERE id = :order_id",
+            [
+                ':subtotal' => $subtotal,
+                ':discount_amount' => $discountAmount,
+                ':promotion_discount' => $promotionDiscount,
+                ':normal_discount' => $normalDiscount,
+                ':discount_percent' => $discountTypeInput === 'percentage' ? max(0, $discountValue) : 0,
+                ':tax_amount' => $taxAmount,
+                ':service_charge' => $serviceCharge,
+                ':grand_total' => $grandTotal,
+                ':order_id' => $orderId
+            ]
+        );
+
+        if ($eligibleSubtotal > 0) {
+            foreach ($paymentItems as $paymentItem) {
+                $itemSubtotal = (float)$paymentItem['subtotal'];
+                $itemProductDiscount = (float)($paymentItem['promotion_discount'] ?? 0);
+                $itemEligible = max(0, $itemSubtotal - $itemProductDiscount);
+                $allocatedNormal = $normalDiscount * $itemEligible / $eligibleSubtotal;
+                $db->query(
+                    "UPDATE order_items SET normal_discount = :normal_discount WHERE id = :id",
+                    [':normal_discount' => $allocatedNormal, ':id' => (int)$paymentItem['id']]
+                );
+            }
+        }
+        }
+
         if ($paymentMethod === 'cash' && $paidAmount < $grandTotal) {
             throw new Exception('Cash received must cover the full bill amount.');
         }
@@ -304,7 +442,12 @@ if (!$isCashier) {
     $users = db()->fetchAll("SELECT id, name, role FROM users ORDER BY name ASC");
 }
 
-$sql = "SELECT o.*, t.name as table_name, u.name as cashier_name, c.name as customer_name 
+$sql = "SELECT o.*,
+               t.name as table_name,
+               u.name as cashier_name,
+               c.name as customer_name,
+               (SELECT COALESCE(SUM(oi.promotion_discount), 0) FROM order_items oi WHERE oi.order_id = o.id) AS product_promotion_discount,
+               (SELECT MIN(GREATEST(0, oi.subtotal - COALESCE(oi.promotion_discount, 0))) FROM order_items oi WHERE oi.order_id = o.id) AS minimum_eligible_line
         FROM orders o 
         LEFT JOIN tables t ON o.table_id = t.id 
         LEFT JOIN users u ON o.user_id = u.id 
@@ -571,7 +714,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                                             <i class="fa-solid fa-print"></i>
                                         </a>
                                         <?php if ($o['payment_status'] === 'unpaid' && $o['order_status'] !== 'cancelled'): ?>
-                                            <button type="button" onclick="openOrderPaymentModal(this)" data-order-id="<?= (int)$o['id'] ?>" data-invoice-no="<?= e($o['invoice_no']) ?>" data-grand-total="<?= e(number_format((float)$o['grand_total'], 2, '.', '')) ?>" data-has-customer="<?= $orderHasCustomer ? 'true' : 'false' ?>" data-customer-name="<?= e($o['customer_name'] ?? '') ?>" class="inline-flex items-center gap-1 rounded-lg p-1.5 text-[10px] font-bold text-emerald-400 transition hover:bg-emerald-950/60" title="Pay Later / Collect Payment" aria-label="Pay later for invoice <?= e($o['invoice_no']) ?>">
+                                            <button type="button" onclick="openOrderPaymentModal(this)" data-order-id="<?= (int)$o['id'] ?>" data-invoice-no="<?= e($o['invoice_no']) ?>" data-grand-total="<?= e(number_format((float)$o['grand_total'], 2, '.', '')) ?>" data-subtotal="<?= e(number_format((float)$o['subtotal'], 2, '.', '')) ?>" data-minimum-payable="<?= e(number_format((float)($o['minimum_eligible_line'] ?? 0), 2, '.', '')) ?>" data-discount-amount="<?= e(number_format((float)($o['discount_amount'] ?? 0), 2, '.', '')) ?>" data-promotion-discount="<?= e(number_format((float)($o['product_promotion_discount'] ?? 0), 2, '.', '')) ?>" data-normal-discount="<?= e(number_format((float)($o['normal_discount'] ?? 0), 2, '.', '')) ?>" data-discount-percent="<?= e(number_format((float)($o['discount_percent'] ?? 0), 2, '.', '')) ?>" data-has-customer="<?= $orderHasCustomer ? 'true' : 'false' ?>" data-customer-name="<?= e($o['customer_name'] ?? '') ?>" class="inline-flex items-center gap-1 rounded-lg p-1.5 text-[10px] font-bold text-emerald-400 transition hover:bg-emerald-950/60" title="Pay Later / Collect Payment" aria-label="Pay later for invoice <?= e($o['invoice_no']) ?>">
                                                 <i class="fa-solid fa-money-bill-wave"></i>
                                                 <span>Pay Later</span>
                                             </button>
@@ -611,7 +754,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                 <i class="fa-solid fa-xmark text-lg"></i>
             </button>
         </div>
-        <form id="order-payment-form" method="POST" action="orders.php" target="_blank" class="flex-1 overflow-y-auto">
+        <form id="order-payment-form" method="POST" action="orders.php" class="flex-1 overflow-y-auto">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="record_payment">
             <input type="hidden" name="status" value="<?= e($statusFilter) ?>">
@@ -647,6 +790,44 @@ require_once __DIR__ . '/includes/sidebar.php';
                         <?php endforeach; ?>
                     </div>
                 </div>
+                <input type="hidden" name="discount_type" id="order-payment-discount-type" value="percentage">
+                <input type="hidden" name="discount_value" id="order-payment-discount-value" value="0">
+                <input type="hidden" name="promotion_id" id="order-payment-promotion-id" value="0">
+                <input type="hidden" name="discount_applied" id="order-payment-discount-applied" value="0">
+                <div id="order-payment-discount-container" class="mt-4 rounded-2xl border border-stone-700 bg-stone-950/60 p-4">
+                    <button type="button" onclick="togglePaymentDiscount()" class="flex w-full items-center justify-between text-xs font-bold text-stone-300">
+                        <span><i class="fa-solid fa-tag mr-1.5 text-red-500"></i>Add Discount</span>
+                        <i id="order-payment-discount-chevron" class="fa-solid fa-chevron-down text-stone-500"></i>
+                    </button>
+                    <div id="order-payment-discount-section" class="mt-3 hidden space-y-3">
+                        <div>
+                            <label for="order-payment-promotion-select" class="mb-1 block text-[11px] font-bold text-stone-400">Standalone Promotion</label>
+                            <select id="order-payment-promotion-select" onchange="updateGridPaymentTotal()" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs text-white">
+                                <option value="">No promotion</option>
+                                <?php foreach ($activePaymentPromotions as $promotion): ?>
+                                    <option value="<?= (int)$promotion['id'] ?>" data-discount-type="<?= e($promotion['discount_type']) ?>" data-discount-value="<?= e((string)(float)$promotion['discount_value']) ?>">
+                                        <?= e($promotion['name']) ?> (<?= e($promotion['discount_type'] === 'fixed' ? $currency . ' ' . number_format((float)$promotion['discount_value'], 2) : number_format((float)$promotion['discount_value'], 2) . '%') ?>)
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="order-payment-discount-mode" class="mb-1 block text-[11px] font-bold text-stone-400">Discount Mode</label>
+                            <select id="order-payment-discount-mode" onchange="updateGridPaymentTotal()" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-xs text-white">
+                                <option value="percentage">Percentage (%)</option>
+                                <option value="fixed">Fixed Amount (<?= e($currency) ?>)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="order-payment-discount-input" class="mb-1 block text-[11px] font-bold text-stone-400">Discount Value</label>
+                            <input type="number" id="order-payment-discount-input" value="0" step="0.01" min="0" oninput="updateGridPaymentTotal()" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3 py-2.5 text-sm font-bold text-white">
+                        </div>
+                        <div class="space-y-1 rounded-xl border border-stone-800 bg-stone-900 p-3 text-xs">
+                            <div class="flex justify-between text-stone-400"><span>Subtotal:</span><span id="order-payment-discount-subtotal">0.00</span></div>
+                            <div class="flex justify-between font-bold text-red-400"><span>Discount:</span><span id="order-payment-total-discount">-0.00</span></div>
+                        </div>
+                    </div>
+                </div>
                 <div id="payment-customer-new-section" class="mt-3 hidden grid grid-cols-1 gap-3">
                     <div>
                         <label for="order-payment-customer-name" class="mb-1 block text-[11px] font-bold text-stone-400">Full Name *</label>
@@ -658,7 +839,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                     </div>
                     <div>
                         <label for="order-payment-customer-dob" class="mb-1 block text-[11px] font-bold text-stone-400">Date of Birth (Optional)</label>
-                        <input type="date" name="customer_dob" id="order-payment-customer-dob" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3 py-2.5 text-sm text-white focus:border-red-600 focus:outline-none">
+                        <input type="date" name="customer_dob" id="order-payment-customer-dob" min="1900-01-01" max="<?= date('Y-m-d') ?>" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3 py-2.5 text-sm text-white focus:border-red-600 focus:outline-none">
                     </div>
                 </div>
             </div>
@@ -710,9 +891,23 @@ require_once __DIR__ . '/includes/sidebar.php';
 
 <script>
 let activeGridPaymentTotal = 0;
+let activeGridPaymentSubtotal = 0;
+let activeGridProductPromotionDiscount = 0;
+let activeGridMinimumPayable = 0.01;
 const gridPaymentCurrency = <?= json_encode($currency) ?>;
 const gridPaymentBaseUrl = <?= json_encode(rtrim(BASE_URL, '/')) ?>;
+const gridPaymentTaxRate = <?= json_encode((float)($settings['tax_rate'] ?? 0)) ?>;
+const gridPaymentServiceRate = <?= json_encode((float)($settings['service_charge'] ?? 0)) ?>;
 let paymentCustomerSearchSequence = 0;
+
+document.getElementById('order-payment-form').addEventListener('submit', function () {
+    closeModal('order-payment-modal');
+    const submitButton = this.querySelector('button[type="submit"]');
+    if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i>Processing Payment...';
+    }
+});
 
 document.querySelectorAll('[data-order-summary-toggle]').forEach(button => {
     button.addEventListener('click', function () {
@@ -735,8 +930,26 @@ function openOrderPaymentModal(button) {
     const form = document.getElementById('order-payment-form');
     form.reset();
     activeGridPaymentTotal = Number(button.dataset.grandTotal) || 0;
+    activeGridPaymentSubtotal = Number(button.dataset.subtotal) || activeGridPaymentTotal;
+    activeGridProductPromotionDiscount = Number(button.dataset.promotionDiscount) || 0;
+    activeGridMinimumPayable = Number(button.dataset.minimumPayable) || 0.01;
+    const existingNormalDiscount = Number(button.dataset.normalDiscount) || 0;
+    const existingDiscountPercent = Number(button.dataset.discountPercent) || 0;
+    const existingDiscountAmount = Number(button.dataset.discountAmount) || 0;
     document.getElementById('order-payment-id').value = button.dataset.orderId;
     document.getElementById('order-payment-invoice').textContent = button.dataset.invoiceNo;
+    document.getElementById('order-payment-discount-section').classList.add('hidden');
+    document.getElementById('order-payment-discount-chevron').className = 'fa-solid fa-chevron-down text-stone-500';
+    document.getElementById('order-payment-discount-container').classList.toggle('hidden', existingDiscountAmount > 0);
+    document.getElementById('order-payment-discount-applied').value = '0';
+    document.getElementById('order-payment-promotion-select').value = '';
+    document.getElementById('order-payment-discount-mode').value = existingDiscountPercent > 0 ? 'percentage' : 'fixed';
+    document.getElementById('order-payment-discount-input').value = existingDiscountAmount > 0
+        ? '0'
+        : '0';
+    document.getElementById('order-payment-discount-type').value = 'percentage';
+    document.getElementById('order-payment-discount-value').value = '0';
+    document.getElementById('order-payment-promotion-id').value = '0';
     document.getElementById('order-payment-total').textContent = activeGridPaymentTotal.toFixed(2);
     document.getElementById('order-payment-customer-id').value = '';
     switchPaymentCustomerTab('search');
@@ -752,6 +965,85 @@ function openOrderPaymentModal(button) {
     setGridPaymentMethod('cash');
     searchPaymentCustomers('');
     openModal('order-payment-modal');
+}
+
+function togglePaymentDiscount() {
+    const section = document.getElementById('order-payment-discount-section');
+    const chevron = document.getElementById('order-payment-discount-chevron');
+    const isHidden = section.classList.toggle('hidden');
+    chevron.className = `fa-solid fa-chevron-${isHidden ? 'down' : 'up'} text-stone-500`;
+}
+
+function updateGridPaymentTotal() {
+    const promotionSelect = document.getElementById('order-payment-promotion-select');
+    const discountMode = document.getElementById('order-payment-discount-mode');
+    const discountInput = document.getElementById('order-payment-discount-input');
+    document.getElementById('order-payment-discount-applied').value = '1';
+    const mode = discountMode.value === 'fixed' ? 'fixed' : 'percentage';
+    let discountValue = Math.max(0, Number(discountInput.value) || 0);
+    const eligibleSubtotal = Math.max(0, activeGridPaymentSubtotal - activeGridProductPromotionDiscount);
+
+    if (mode === 'percentage' && discountValue >= 100) {
+        discountInput.value = '99';
+        discountValue = 99;
+        Swal.fire({ toast: true, position: 'top-end', icon: 'error', title: 'Discount cannot make the bill amount zero', showConfirmButton: false, timer: 2500 });
+    }
+    if (mode === 'fixed') {
+        const maximumFixedDiscount = Math.max(0, eligibleSubtotal - activeGridMinimumPayable);
+        discountInput.max = maximumFixedDiscount.toFixed(2);
+        if (discountValue > maximumFixedDiscount + 0.009) {
+            Swal.fire({ toast: true, position: 'top-end', icon: 'error', title: `Fixed discount is too high. Minimum payable: ${gridPaymentCurrency} ${activeGridMinimumPayable.toFixed(2)}`, showConfirmButton: false, timer: 3000 });
+            discountInput.value = maximumFixedDiscount.toFixed(2);
+            discountValue = maximumFixedDiscount;
+            document.getElementById('order-payment-discount-applied').value = '1';
+        }
+    } else {
+        discountInput.max = '99.99';
+    }
+
+    let normalDiscount = mode === 'percentage'
+        ? eligibleSubtotal * discountValue / 100
+        : discountValue;
+    normalDiscount = Math.min(eligibleSubtotal, normalDiscount);
+
+    let standalonePromotionDiscount = 0;
+    if (promotionSelect.value) {
+        const selectedOption = promotionSelect.options[promotionSelect.selectedIndex];
+        const promotionType = selectedOption.dataset.discountType;
+        const promotionValue = Math.max(0, Number(selectedOption.dataset.discountValue) || 0);
+        standalonePromotionDiscount = promotionType === 'percentage'
+            ? eligibleSubtotal * promotionValue / 100
+            : promotionValue;
+        standalonePromotionDiscount = Math.min(
+            Math.max(0, eligibleSubtotal - normalDiscount),
+            Math.max(0, standalonePromotionDiscount)
+        );
+    }
+
+    let promotionDiscount = activeGridProductPromotionDiscount + standalonePromotionDiscount;
+    let totalDiscount = promotionDiscount + normalDiscount;
+    let netSubtotal = Math.max(0, activeGridPaymentSubtotal - totalDiscount);
+    if (netSubtotal + 0.009 < activeGridMinimumPayable) {
+        promotionSelect.value = '';
+        standalonePromotionDiscount = 0;
+        promotionDiscount = activeGridProductPromotionDiscount;
+        totalDiscount = promotionDiscount + normalDiscount;
+        Swal.fire({ toast: true, position: 'top-end', icon: 'error', title: `Discount is too high. Minimum payable: ${gridPaymentCurrency} ${activeGridMinimumPayable.toFixed(2)}`, showConfirmButton: false, timer: 3000 });
+        const safeTotalDiscount = normalDiscount + activeGridProductPromotionDiscount;
+        netSubtotal = Math.max(activeGridMinimumPayable, activeGridPaymentSubtotal - safeTotalDiscount);
+    }
+    const taxAmount = netSubtotal * gridPaymentTaxRate / 100;
+    const serviceCharge = netSubtotal * gridPaymentServiceRate / 100;
+    activeGridPaymentTotal = netSubtotal + taxAmount + serviceCharge;
+
+    document.getElementById('order-payment-discount-type').value = mode;
+    document.getElementById('order-payment-discount-value').value = discountValue.toFixed(2);
+    document.getElementById('order-payment-promotion-id').value = promotionSelect.value || '0';
+    document.getElementById('order-payment-discount-subtotal').textContent = `${gridPaymentCurrency} ${activeGridPaymentSubtotal.toFixed(2)}`;
+    document.getElementById('order-payment-total-discount').textContent = `-${gridPaymentCurrency} ${totalDiscount.toFixed(2)}`;
+    document.getElementById('order-payment-total').textContent = activeGridPaymentTotal.toFixed(2);
+    document.getElementById('order-payment-amount').value = activeGridPaymentTotal.toFixed(2);
+    setGridPaymentMethod(document.getElementById('order-payment-method').value || 'cash');
 }
 
 function switchPaymentCustomerTab(tab) {

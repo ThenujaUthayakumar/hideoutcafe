@@ -15,12 +15,17 @@ $data = json_decode($rawInput, true);
 
 $name = sanitize($data['name'] ?? '');
 $phone = sanitize($data['phone'] ?? '');
-$dob = !empty($data['dob']) ? sanitize($data['dob']) : null;
 $address = sanitize($data['address'] ?? '');
 ensureCustomerDobSchema();
 
 if (empty($name) || empty($phone)) {
     jsonResponse(['success' => false, 'message' => 'Name and Phone number are required.'], 400);
+}
+
+try {
+    $dob = normalizeCustomerDob($data['dob'] ?? '');
+} catch (InvalidArgumentException $e) {
+    jsonResponse(['success' => false, 'message' => $e->getMessage()], 422);
 }
 
 try {
