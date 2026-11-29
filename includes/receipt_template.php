@@ -6,8 +6,7 @@ if (!isset($settings)) {
     $settings = getSettings();
 }
 $currency = $settings['currency_symbol'] ?? 'Rs.';
-$promotionDiscount = (float)($order['promotion_discount'] ?? 0);
-$normalDiscount = (float)($order['normal_discount'] ?? max(0, (float)($order['discount_amount'] ?? 0) - $promotionDiscount));
+$discountAmount = (float)($order['discount_amount'] ?? 0);
 $formatReceiptAmount = static function ($amount): string {
     return rtrim(rtrim(number_format((float)$amount, 2, '.', ''), '0'), '.');
 };
@@ -76,12 +75,6 @@ $formatReceiptAmount = static function ($amount): string {
                     if (!empty($item['notes'])) {
                         echo '<div class="text-[11px] italic text-stone-500">Note: ' . e($item['notes']) . '</div>';
                     }
-                    if ((float)($item['promotion_discount'] ?? 0) > 0) {
-                        echo '<div class="text-[11px] text-emerald-700">Promotion Discount: -' . number_format($item['promotion_discount'], 2) . '</div>';
-                    }
-                    if ((float)($item['normal_discount'] ?? 0) > 0) {
-                        echo '<div class="text-[11px] text-stone-600">Normal Discount: -' . number_format($item['normal_discount'], 2) . '</div>';
-                    }
                     ?>
                 </td>
                 <td class="py-1 text-center align-top"><?= (int)$item['quantity'] ?></td>
@@ -105,22 +98,10 @@ $formatReceiptAmount = static function ($amount): string {
             <span>Total:</span>
             <span><?= number_format($order['grand_total'], 2) ?></span>
         </div>
-        <?php if ($promotionDiscount > 0): ?>
-        <div class="flex justify-between text-emerald-700">
-            <span>Promotion Discount:</span>
-            <span>-<?= number_format($promotionDiscount, 2) ?></span>
-        </div>
-        <?php endif; ?>
-        <?php if ($normalDiscount > 0): ?>
-        <div class="flex justify-between text-stone-700">
-            <span>Normal Discount:</span>
-            <span>-<?= number_format($normalDiscount, 2) ?></span>
-        </div>
-        <?php endif; ?>
-        <?php if (($promotionDiscount + $normalDiscount) > 0): ?>
+        <?php if ($discountAmount > 0): ?>
         <div class="flex justify-between font-normal">
-            <span>Total Discount:</span>
-            <span>-<?= number_format($promotionDiscount + $normalDiscount, 2) ?></span>
+            <span>Discount:</span>
+            <span>-<?= number_format($discountAmount, 2) ?></span>
         </div>
         <?php endif; ?>
         <div class="receipt-divider"></div>

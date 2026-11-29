@@ -454,6 +454,7 @@ const PosApp = {
     let subtotal = 0;
     let productDiscount = 0;
     let eligibleSubtotal = 0;
+    let minimumEligibleLine = 0;
     const now = Date.now();
 
     this.state.cart.forEach(item => {
@@ -478,6 +479,9 @@ const PosApp = {
         productDiscount += Math.min(lineSubtotal, discount);
       } else {
         eligibleSubtotal += lineSubtotal;
+        minimumEligibleLine = minimumEligibleLine === 0
+          ? lineSubtotal
+          : Math.min(minimumEligibleLine, lineSubtotal);
       }
     });
 
@@ -561,7 +565,9 @@ const PosApp = {
       discount,
       taxAmount,
       serviceCharge,
-      grandTotal
+      grandTotal,
+      eligibleSubtotal,
+      minimumEligibleLine
     };
   },
 
@@ -639,8 +645,6 @@ const PosApp = {
     }
 
     document.getElementById('pos-subtotal').textContent = `${this.state.currencySymbol} ${calc.subtotal.toFixed(2)}`;
-    document.getElementById('pos-promotion-discount').textContent = `-${this.state.currencySymbol} ${calc.productDiscount.toFixed(2)}`;
-    document.getElementById('pos-normal-discount').textContent = `-${this.state.currencySymbol} ${calc.orderDiscount.toFixed(2)}`;
     const totalDiscountElement = document.getElementById('pos-total-discount');
     if (totalDiscountElement) totalDiscountElement.textContent = `-${this.state.currencySymbol} ${calc.discount.toFixed(2)}`;
     document.getElementById('pos-grand-total').textContent = `${this.state.currencySymbol} ${calc.grandTotal.toFixed(2)}`;

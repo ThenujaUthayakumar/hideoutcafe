@@ -51,6 +51,7 @@ try {
     $productDiscountAmount = 0.0;
     $grossSubtotal = 0.0;
     $eligibleSubtotal = 0.0;
+    $minimumEligibleLine = 0.0;
     $itemDiscounts = [];
     $cartLines = [];
 
@@ -113,6 +114,9 @@ try {
         } else {
             $lineDiscount = 0.0;
             $eligibleSubtotal += $itemSubtotal;
+            $minimumEligibleLine = $minimumEligibleLine <= 0
+                ? $itemSubtotal
+                : min($minimumEligibleLine, $itemSubtotal);
         }
         $modifiers   = !empty($item['modifiers']) ? json_encode($item['modifiers']) : '[]';
         $itemNotes   = sanitize($item['notes'] ?? '');
@@ -147,6 +151,12 @@ try {
     }
 
     $orderDiscountBase = max(0, $eligibleSubtotal);
+    validateOrderDiscount(
+        $discountType,
+        $discountVal,
+        $orderDiscountBase,
+        $minimumEligibleLine > 0 ? $minimumEligibleLine : 0.01
+    );
     $orderDiscount = $discountType === 'percentage' ? ($orderDiscountBase * max(0, $discountVal)) / 100 : max(0, $discountVal);
     $orderDiscount = min($orderDiscountBase, $orderDiscount);
     $promotionId = !empty($data['promotion_id']) ? (int)$data['promotion_id'] : 0;
@@ -166,6 +176,11 @@ try {
     $discountAmt = $productDiscountAmount + $orderDiscount + $promotionDiscountAmount;
     $subtotal = $grossSubtotal;
     $netSubtotal = max(0, $grossSubtotal - $productDiscountAmount - $orderDiscount - $promotionDiscountAmount);
+    if ($minimumEligibleLine > 0 && $netSubtotal + 0.009 < $minimumEligibleLine) {
+        throw new InvalidArgumentException(
+            'Discount is too high. The bill must remain at least ' . number_format($minimumEligibleLine, 2) . '.'
+        );
+    }
     $taxRate = max(0, (float)(getSettings('tax_rate') ?? 0));
     $serviceChargeRate = max(0, (float)(getSettings('service_charge') ?? 0));
     $taxAmount = $netSubtotal * $taxRate / 100;

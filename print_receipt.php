@@ -101,15 +101,25 @@ $order['items'] = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id
         });
     </script>
     <?php endif; ?>
+    <?php if ($refreshOrders): ?>
+    <script>
+        window.addEventListener('afterprint', function() {
+            window.location.href = <?= json_encode(BASE_URL . '/orders.php') ?>;
+        }, { once: true });
+    </script>
+    <?php endif; ?>
     <script>
         function closeReceiptWindow() {
             <?php if ($refreshOrders): ?>
             if (window.opener && !window.opener.closed) {
                 window.opener.location.reload();
+                window.close();
+            } else {
+                window.location.href = <?= json_encode(BASE_URL . '/orders.php') ?>;
             }
             <?php endif; ?>
-            window.close();
             <?php if (!$refreshOrders): ?>
+            window.close();
             window.setTimeout(function() {
                 if (!window.closed) {
                     window.location.href = <?= json_encode(BASE_URL . '/orders.php') ?>;
