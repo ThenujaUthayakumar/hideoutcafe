@@ -115,6 +115,12 @@ $formatReceiptAmount = static function ($amount): string {
             <span>Balance:</span>
             <span><?= number_format($order['change_amount'], 2) ?></span>
         </div>
+        <?php if ((float)($order['refund_amount'] ?? 0) > 0): ?>
+        <div class="flex justify-between text-xs font-bold text-rose-700 pt-0.5">
+            <span><?= e($order['payment_status'] === 'refunded' ? 'Refunded:' : 'Partially Refunded:') ?></span>
+            <span>-<?= number_format($order['refund_amount'], 2) ?></span>
+        </div>
+        <?php endif; ?>
 
         <div class="receipt-divider"></div>
     </div>

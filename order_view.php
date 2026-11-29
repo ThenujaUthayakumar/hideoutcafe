@@ -276,6 +276,17 @@ $items = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id'
                     <span>Amount Paid: <?= $currency ?> <?= number_format($order['paid_amount'], 2) ?></span>
                     <span>Change: <?= $currency ?> <?= number_format($order['change_amount'], 2) ?></span>
                 </div>
+                <?php if ((float)($order['refund_amount'] ?? 0) > 0): ?>
+                <div class="mt-2 border-t border-stone-300 pt-2 space-y-1 text-[11px] text-rose-700">
+                    <div class="flex justify-between font-bold">
+                        <span>Refund Amount:</span>
+                        <span>-<?= $currency ?> <?= number_format($order['refund_amount'], 2) ?></span>
+                    </div>
+                    <?php if (!empty($order['refund_reason'])): ?>
+                    <p><strong>Refund Remark:</strong> <?= e($order['refund_reason']) ?></p>
+                    <?php endif; ?>
+                </div>
+                <?php endif; ?>
             </div>
         </div>
 

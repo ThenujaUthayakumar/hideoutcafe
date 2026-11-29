@@ -405,6 +405,25 @@ function getActivePromotions(?int $timestamp = null): array {
     }
 }
 
+function ensureOrderRefundSchema(): void {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+    try {
+        $columns = db()->fetchAll("SHOW COLUMNS FROM orders");
+        $existing = array_column($columns, 'Field');
+        if (!in_array('refund_amount', $existing, true)) {
+            db()->query("ALTER TABLE orders ADD COLUMN refund_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER paid_amount");
+        }
+        if (!in_array('refund_reason', $existing, true)) {
+            db()->query("ALTER TABLE orders ADD COLUMN refund_reason TEXT NULL AFTER refund_amount");
+        }
+        db()->query("ALTER TABLE orders MODIFY payment_status ENUM('paid','unpaid','refunded','partially_refunded') NOT NULL DEFAULT 'paid'");
+    } catch (Exception $e) {
+        // Schema upgrades are best-effort for older installations.
+    }
+}
+
 function ensureOrderDiscountSchema(): void {
     static $checked = false;
     if ($checked) return;
@@ -542,18 +561,19 @@ function jsonResponse(array $data, int $statusCode = 200): void {
 
 function getCashRegisterSalesSummary(array $shift): array {
     try {
+        ensureOrderRefundSchema();
         return db()->fetchOne(
             "SELECT
                 COALESCE(SUM(subtotal), 0) as total_sales,
                 COALESCE(SUM(discount_amount), 0) as total_discount,
-                COALESCE(SUM(subtotal - discount_amount), 0) as net_sales,
-                COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN grand_total ELSE 0 END), 0) as cash_sales,
-                COALESCE(SUM(CASE WHEN payment_method = 'card' THEN grand_total ELSE 0 END), 0) as card_sales
+                COALESCE(SUM(subtotal - discount_amount - refund_amount), 0) as net_sales,
+                COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN grand_total - refund_amount ELSE 0 END), 0) as cash_sales,
+                COALESCE(SUM(CASE WHEN payment_method = 'card' THEN grand_total - refund_amount ELSE 0 END), 0) as card_sales
              FROM orders
              WHERE user_id = :user_id
              AND created_at >= :opening_time
              AND created_at <= COALESCE(:closing_time, NOW())
-             AND payment_status = 'paid'
+             AND payment_status IN ('paid', 'partially_refunded')
              AND order_status != 'cancelled'",
             [
                 ':user_id' => $shift['user_id'],

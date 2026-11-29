@@ -8,6 +8,7 @@ requireRole([ROLE_ADMIN, ROLE_MANAGER]);
 $title = 'Reports & Analytics';
 $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? '$';
+ensureOrderRefundSchema();
 
 $startDate = $_GET['start_date'] ?? date('Y-m-01');
 $endDate = $_GET['end_date'] ?? date('Y-m-d');
@@ -18,7 +19,7 @@ if ($export === 'csv') {
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename=cafe_sales_report_' . $startDate . '_to_' . $endDate . '.csv');
     $output = fopen('php://output', 'w');
-    fputcsv($output, ['Invoice No', 'Date & Time', 'Order Type', 'Table', 'Cashier', 'Customer', 'Payment Method', 'Subtotal', 'Discount', 'Service Charge', 'Grand Total', 'Status']);
+    fputcsv($output, ['Invoice No', 'Date & Time', 'Order Type', 'Table', 'Cashier', 'Customer', 'Payment Method', 'Subtotal', 'Discount', 'Refund Amount', 'Net Amount', 'Service Charge', 'Grand Total', 'Status', 'Refund Remark']);
 
     $exportOrders = db()->fetchAll(
         "SELECT o.*, t.name as table_name, u.name as cashier_name, c.name as customer_name 
@@ -42,9 +43,12 @@ if ($export === 'csv') {
             strtoupper(getPaymentMethodLabel($row['payment_method'])),
             $row['subtotal'],
             $row['discount_amount'],
+            $row['refund_amount'],
+            max(0, (float)$row['grand_total'] - (float)$row['refund_amount']),
             $row['service_charge'],
             $row['grand_total'],
-            strtoupper($row['order_status'])
+            strtoupper($row['order_status']),
+            $row['refund_reason'] ?? ''
         ]);
     }
     fclose($output);
@@ -57,10 +61,11 @@ $kpi = db()->fetchOne(
         COUNT(id) as total_orders,
         COALESCE(SUM(subtotal), 0) as total_subtotal,
         COALESCE(SUM(discount_amount), 0) as total_discount,
+        COALESCE(SUM(refund_amount), 0) as total_refund,
         COALESCE(SUM(service_charge), 0) as total_service,
-        COALESCE(SUM(subtotal - discount_amount), 0) as net_amount
+        COALESCE(SUM(grand_total - refund_amount), 0) as net_amount
      FROM orders 
-     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status = 'paid' AND order_status != 'cancelled'",
+     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status IN ('paid','partially_refunded') AND order_status != 'cancelled'",
     [':s' => $startDate, ':e' => $endDate]
 );
 
@@ -80,9 +85,9 @@ $netProfit = ($kpi['net_amount'] ?? 0) - ($expenseSummary['total'] ?? 0);
 
 // Payment breakdown
 $paymentBreakdown = db()->fetchAll(
-    "SELECT payment_method, COUNT(id) as count, SUM(grand_total) as total 
+    "SELECT payment_method, COUNT(id) as count, SUM(grand_total - refund_amount) as total
      FROM orders 
-     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status = 'paid' AND order_status != 'cancelled' 
+     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status IN ('paid','partially_refunded') AND order_status != 'cancelled'
      GROUP BY payment_method",
     [':s' => $startDate, ':e' => $endDate]
 );
@@ -92,7 +97,7 @@ $productSales = db()->fetchAll(
     "SELECT oi.product_name, SUM(oi.quantity) as total_qty, SUM(oi.subtotal) as total_sales 
      FROM order_items oi 
      JOIN orders o ON oi.order_id = o.id 
-     WHERE DATE(o.created_at) BETWEEN :s AND :e AND o.payment_status = 'paid' AND o.order_status != 'cancelled'
+     WHERE DATE(o.created_at) BETWEEN :s AND :e AND o.payment_status IN ('paid','partially_refunded') AND o.order_status != 'cancelled'
      GROUP BY oi.product_name 
      ORDER BY total_sales DESC 
      LIMIT 10",
@@ -105,11 +110,11 @@ $cashierSales = db()->fetchAll(
         u.id,
         u.name AS cashier_name,
         COUNT(o.id) AS order_count,
-        SUM(o.grand_total) AS total_collected
+        SUM(o.grand_total - o.refund_amount) AS total_collected
      FROM orders o
      JOIN users u ON o.user_id = u.id
      WHERE DATE(o.created_at) BETWEEN :s AND :e
-       AND o.payment_status = 'paid'
+       AND o.payment_status IN ('paid','partially_refunded')
        AND o.order_status != 'cancelled'
      GROUP BY u.id, u.name
      ORDER BY total_collected DESC",
@@ -149,7 +154,7 @@ require_once __DIR__ . '/includes/sidebar.php';
         </div>
 
         <!-- KPI Cards -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
             <div class="card-cafe p-5">
                 <span class="text-xs font-bold uppercase tracking-wider text-stone-400">Opening Float</span>
                 <h3 class="text-2xl font-black text-sky-800 mt-1"><?= $currency ?><?= number_format($openingFloatSummary['total'] ?? 0, 2) ?></h3>
@@ -159,7 +164,7 @@ require_once __DIR__ . '/includes/sidebar.php';
             <div class="card-cafe p-5">
                 <span class="text-xs font-bold uppercase tracking-wider text-stone-400">Net Amount</span>
                 <h3 class="text-2xl font-black text-amber-900 mt-1"><?= $currency ?><?= number_format($kpi['net_amount'], 2) ?></h3>
-                <span class="text-xs text-stone-500 mt-2 block"><?= (int)$kpi['total_orders'] ?> Paid Orders</span>
+                <span class="text-xs text-stone-500 mt-2 block">After discounts and refunds</span>
             </div>
 
             <div class="card-cafe p-5">
@@ -172,6 +177,12 @@ require_once __DIR__ . '/includes/sidebar.php';
                 <span class="text-xs font-bold uppercase tracking-wider text-stone-400">Discounts Given</span>
                 <h3 class="text-2xl font-black text-rose-600 mt-1">-<?= $currency ?><?= number_format($kpi['total_discount'], 2) ?></h3>
                 <span class="text-xs text-stone-500 mt-2 block">Subtotal: <?= $currency ?><?= number_format($kpi['total_subtotal'], 2) ?></span>
+            </div>
+
+            <div class="card-cafe p-5">
+                <span class="text-xs font-bold uppercase tracking-wider text-stone-400">Refund Amount</span>
+                <h3 class="text-2xl font-black text-orange-600 mt-1">-<?= $currency ?><?= number_format($kpi['total_refund'], 2) ?></h3>
+                <span class="text-xs text-stone-500 mt-2 block">Partial and full refunds</span>
             </div>
 
             <div class="card-cafe p-5">

@@ -156,9 +156,11 @@ CREATE TABLE `orders` (
   `service_charge` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `grand_total` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `paid_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `refund_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `refund_reason` TEXT NULL,
   `change_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `payment_method` ENUM('cash', 'card', 'upi', 'split') NOT NULL DEFAULT 'cash',
-  `payment_status` ENUM('paid', 'unpaid', 'refunded') NOT NULL DEFAULT 'paid',
+  `payment_status` ENUM('paid', 'unpaid', 'refunded', 'partially_refunded') NOT NULL DEFAULT 'paid',
   `order_status` ENUM('pending', 'preparing', 'ready', 'completed', 'cancelled') NOT NULL DEFAULT 'completed',
   `notes` TEXT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
