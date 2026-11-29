@@ -359,8 +359,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $paidAmount = (float)$order['paid_amount'];
+            $grandTotal = (float)$order['grand_total'];
             $alreadyRefunded = (float)($order['refund_amount'] ?? 0);
-            $availableRefund = max(0, $paidAmount - $alreadyRefunded);
+            $availableRefund = max(0, $grandTotal - $alreadyRefunded);
             $refundAmount = (float)$refundAmountInput;
             if ($refundAmount <= 0) {
                 throw new Exception('Refund amount must be greater than zero.');
@@ -369,8 +370,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception('Refund amount cannot exceed the remaining refundable amount of ' . number_format($availableRefund, 2) . '.');
             }
 
-            $totalRefund = min($paidAmount, $alreadyRefunded + $refundAmount);
-            $isFullRefund = $totalRefund >= $paidAmount - 0.009;
+            $totalRefund = min($grandTotal, $alreadyRefunded + $refundAmount);
+            $isFullRefund = $totalRefund >= $grandTotal - 0.009;
 
             if (!empty($order['customer_id']) && (int)$order['customer_id'] > 1) {
                 $db->query(
@@ -547,7 +548,8 @@ $orders = db()->fetchAll($sql, $params);
 $summarySql = "SELECT COUNT(o.id) as total_count,
                       COALESCE(SUM(o.subtotal), 0) as total_sales,
                       COALESCE(SUM(o.discount_amount), 0) as total_discount,
-                      COALESCE(SUM(o.refund_amount), 0) as total_refund
+                      COALESCE(SUM(o.refund_amount), 0) as total_refund,
+                      COALESCE(SUM(o.grand_total - o.refund_amount), 0) as net_sales
                FROM orders o
                LEFT JOIN customers c ON o.customer_id = c.id
                WHERE DATE(o.created_at) BETWEEN :summary_start_date AND :summary_end_date
@@ -580,9 +582,7 @@ if (!empty($search)) {
 }
 $dailySummary = db()->fetchOne($summarySql, $summaryParams);
 
-$netAmount = (float)($dailySummary['total_sales'] ?? 0)
-    - (float)($dailySummary['total_discount'] ?? 0)
-    - (float)($dailySummary['total_refund'] ?? 0);
+$netAmount = (float)($dailySummary['net_sales'] ?? 0);
 
 require_once __DIR__ . '/includes/header.php';
 require_once __DIR__ . '/includes/sidebar.php';
@@ -717,13 +717,14 @@ require_once __DIR__ . '/includes/sidebar.php';
                             <th class="p-3.5">Payment</th>
                             <th class="p-3.5">Status</th>
                             <th class="p-3.5 text-right">Grand Total</th>
+                            <th class="p-3.5 text-right">Refund Amount</th>
                             <th class="p-3.5 text-center">Actions</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-stone-800">
                         <?php if (empty($orders)): ?>
                             <tr>
-                                <td colspan="8" class="p-8 text-center text-stone-500 font-medium">No orders found matching the filter criteria.</td>
+                                <td colspan="9" class="p-8 text-center text-stone-500 font-medium">No orders found matching the filter criteria.</td>
                             </tr>
                         <?php else: ?>
                             <?php foreach ($orders as $o): ?>
@@ -773,6 +774,9 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase <?= $stClass ?>"><?= e($o['order_status']) ?></span>
                                 </td>
                                 <td class="p-3.5 text-right font-black text-red-400 text-sm"><?= $currency ?> <?= number_format($o['grand_total'], 2) ?></td>
+                                <td class="p-3.5 text-right font-black text-orange-400 text-sm">
+                                    <?= (float)($o['refund_amount'] ?? 0) > 0 ? '- ' . $currency . ' ' . number_format((float)$o['refund_amount'], 2) : $currency . ' 0.00' ?>
+                                </td>
                                 <td class="p-3.5 text-center">
                                     <div class="flex items-center justify-center gap-1">
                                         <a href="<?= BASE_URL ?>/order_view.php?id=<?= $o['id'] ?><?= $statusFilter !== 'all' ? '&amp;status=' . rawurlencode($statusFilter) : '' ?>" class="p-1.5 hover:bg-stone-800 rounded-lg text-stone-300 transition" title="View Full Invoice">
@@ -788,7 +792,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                                             </button>
                                         <?php endif; ?>
                                         <?php if (in_array($o['payment_status'], ['paid', 'partially_refunded'], true) && $o['order_status'] !== 'cancelled' && hasRole(ROLE_ADMIN)): ?>
-                                            <button onclick="promptRefundOrder(<?= $o['id'] ?>, '<?= addslashes($o['invoice_no']) ?>', '<?= number_format($o['paid_amount'], 2, '.', '') ?>', '<?= number_format((float)($o['refund_amount'] ?? 0), 2, '.', '') ?>')" class="p-1.5 hover:bg-amber-950/60 text-amber-400 rounded-lg transition" title="Refund Order">
+                                            <button onclick="promptRefundOrder(<?= $o['id'] ?>, '<?= addslashes($o['invoice_no']) ?>', '<?= number_format($o['grand_total'], 2, '.', '') ?>', '<?= number_format((float)($o['refund_amount'] ?? 0), 2, '.', '') ?>')" class="p-1.5 hover:bg-amber-950/60 text-amber-400 rounded-lg transition" title="Refund Order">
                                                 <i class="fa-solid fa-money-bill-transfer"></i>
                                             </button>
                                         <?php endif; ?>
@@ -979,8 +983,8 @@ require_once __DIR__ . '/includes/sidebar.php';
             <div class="rounded-2xl border border-orange-900/70 bg-gradient-to-r from-orange-950/80 to-stone-900 p-4">
                 <div class="flex items-center justify-between gap-4">
                     <div>
-                        <p class="text-[11px] font-bold uppercase tracking-wider text-orange-300">Remaining Refundable</p>
-                        <p id="refund-modal-remaining" class="mt-1 text-2xl font-black text-white"></p>
+                        <p class="text-[11px] font-bold uppercase tracking-wider text-orange-300">Actual Bill Amount</p>
+                        <p id="refund-modal-bill-amount" class="mt-1 text-2xl font-black text-white"></p>
                     </div>
                     <i class="fa-solid fa-wallet text-3xl text-orange-700"></i>
                 </div>
@@ -1342,13 +1346,14 @@ async function promptVoidOrder(id, inv) {
 let refundOrderId = 0;
 let refundableAmount = 0;
 
-function promptRefundOrder(id, inv, paidAmount, alreadyRefunded) {
+function promptRefundOrder(id, inv, grandTotal, alreadyRefunded) {
     refundOrderId = Number(id);
-    refundableAmount = Math.max(0, Number(paidAmount) - Number(alreadyRefunded || 0));
+    refundableAmount = Math.max(0, Number(grandTotal) - Number(alreadyRefunded || 0));
+    const actualBillAmount = Number(grandTotal) || 0;
 
     document.getElementById('refund-modal-invoice').textContent = inv;
-    document.getElementById('refund-modal-remaining').textContent =
-        `<?= e($currency) ?> ${refundableAmount.toFixed(2)}`;
+    document.getElementById('refund-modal-bill-amount').textContent =
+        `<?= e($currency) ?> ${actualBillAmount.toFixed(2)}`;
     document.getElementById('refund-modal-amount').value = '';
     document.getElementById('refund-modal-amount').max = refundableAmount.toFixed(2);
     document.getElementById('refund-modal-reason').value = '';
