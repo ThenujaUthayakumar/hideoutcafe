@@ -327,6 +327,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
     }
 }
 
+ensureOrderRefundSchema();
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireRole([ROLE_ADMIN, ROLE_MANAGER]);
     $action = $_POST['action'] ?? '';
@@ -338,40 +340,89 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $orderId = (int)$_POST['order_id'];
-        $reason = sanitize($_POST['refund_reason'] ?? 'Refunded by manager');
+        $reason = sanitize($_POST['refund_reason'] ?? '');
+        $refundAmountInput = $_POST['refund_amount'] ?? '';
         $db = db();
 
         try {
+            if ($reason === '') {
+                throw new Exception('A refund reason is required.');
+            }
+            if (!is_string($refundAmountInput) || !is_numeric($refundAmountInput)) {
+                throw new Exception('Enter a valid refund amount.');
+            }
             $db->beginTransaction();
             $order = $db->fetchOne("SELECT * FROM orders WHERE id = :id FOR UPDATE", [':id' => $orderId]);
             if (!$order) throw new Exception('Order not found.');
-            if ($order['payment_status'] === 'refunded' || $order['order_status'] === 'cancelled') {
-                throw new Exception('This order has already been cancelled or refunded.');
+            if (!in_array($order['payment_status'], ['paid', 'partially_refunded'], true)) {
+                throw new Exception('This order is not available for refund.');
             }
 
-            $items = $db->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id' => $orderId]);
-            foreach ($items as $item) {
-                $db->query("UPDATE products SET stock_quantity = stock_quantity + :qty WHERE id = :pid AND track_stock = 1", [':qty' => $item['quantity'], ':pid' => $item['product_id']]);
+            $paidAmount = (float)$order['paid_amount'];
+            $alreadyRefunded = (float)($order['refund_amount'] ?? 0);
+            $availableRefund = max(0, $paidAmount - $alreadyRefunded);
+            $refundAmount = (float)$refundAmountInput;
+            if ($refundAmount <= 0) {
+                throw new Exception('Refund amount must be greater than zero.');
             }
+            if ($refundAmount > $availableRefund + 0.009) {
+                throw new Exception('Refund amount cannot exceed the remaining refundable amount of ' . number_format($availableRefund, 2) . '.');
+            }
+
+            $totalRefund = min($paidAmount, $alreadyRefunded + $refundAmount);
+            $isFullRefund = $totalRefund >= $paidAmount - 0.009;
 
             if (!empty($order['customer_id']) && (int)$order['customer_id'] > 1) {
-                $db->query("UPDATE customers SET total_spent = GREATEST(0, total_spent - :spent), loyalty_points = ROUND(GREATEST(0, total_spent - :spent_for_points) / 1000, 2) WHERE id = :customer_id", [':spent' => $order['grand_total'], ':spent_for_points' => $order['grand_total'], ':customer_id' => $order['customer_id']]);
+                $db->query(
+                    "UPDATE customers
+                     SET total_spent = GREATEST(0, total_spent - :refund),
+                         loyalty_points = ROUND(GREATEST(0, total_spent - :refund) / 1000, 2)
+                     WHERE id = :customer_id",
+                    [':refund' => $refundAmount, ':customer_id' => $order['customer_id']]
+                );
             }
 
-            if (!empty($order['table_id'])) {
-                $db->query("UPDATE tables SET status = 'available', current_order_id = NULL WHERE id = :table_id", [':table_id' => $order['table_id']]);
+            if ($isFullRefund) {
+                $items = $db->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id' => $orderId]);
+                foreach ($items as $item) {
+                    $db->query("UPDATE products SET stock_quantity = stock_quantity + :qty WHERE id = :pid AND track_stock = 1", [':qty' => $item['quantity'], ':pid' => $item['product_id']]);
+                }
+                if (!empty($order['table_id'])) {
+                    $db->query("UPDATE tables SET status = 'available', current_order_id = NULL WHERE id = :table_id", [':table_id' => $order['table_id']]);
+                }
             }
 
-            $db->query("UPDATE orders SET payment_status = 'refunded', order_status = 'cancelled', notes = CONCAT(COALESCE(notes, ''), ' [Refunded: ', :reason, ']') WHERE id = :id", [':reason' => $reason, ':id' => $orderId]);
+            $combinedReason = trim((string)($order['refund_reason'] ?? ''));
+            $combinedReason = $combinedReason === '' ? $reason : $combinedReason . ' | ' . $reason;
+            $db->query(
+                "UPDATE orders
+                 SET payment_status = :payment_status,
+                     refund_amount = :refund_amount,
+                     refund_reason = :refund_reason,
+                     order_status = :order_status,
+                     notes = CONCAT(COALESCE(notes, ''), ' [Refund ', :refund_amount_text, ': ', :reason_note, ']')
+                 WHERE id = :id",
+                [
+                    ':payment_status' => $isFullRefund ? 'refunded' : 'partially_refunded',
+                    ':refund_amount' => $totalRefund,
+                    ':refund_reason' => $combinedReason,
+                    ':order_status' => $isFullRefund ? 'cancelled' : $order['order_status'],
+                    ':refund_amount_text' => number_format($refundAmount, 2),
+                    ':reason_note' => $reason,
+                    ':id' => $orderId
+                ]
+            );
 
             $shift = getOpenCashRegister();
             if ($shift && (int)$shift['user_id'] === (int)$order['user_id'] && strtotime($order['created_at']) >= strtotime($shift['opening_time'])) {
                 $column = $order['payment_method'] === 'card' ? 'total_card_sales' : ($order['payment_method'] === 'upi' ? 'total_upi_sales' : 'total_cash_sales');
-                $db->query("UPDATE cash_registers SET $column = GREATEST(0, $column - :amount) WHERE id = :shift_id", [':amount' => $order['grand_total'], ':shift_id' => $shift['id']]);
+                $db->query("UPDATE cash_registers SET $column = GREATEST(0, $column - :amount) WHERE id = :shift_id", [':amount' => $refundAmount, ':shift_id' => $shift['id']]);
             }
 
             $db->commit();
-            setFlash('success', "Order #{$order['invoice_no']} refunded successfully and stock restored.");
+            setFlash('success', $isFullRefund
+                ? "Order #{$order['invoice_no']} fully refunded."
+                : "Order #{$order['invoice_no']} partially refunded by " . number_format($refundAmount, 2) . '.');
         } catch (Exception $e) {
             if ($db->getConnection()->inTransaction()) $db->rollBack();
             setFlash('error', $e->getMessage());
@@ -495,11 +546,12 @@ $orders = db()->fetchAll($sql, $params);
 // Summary uses the same filters as the orders table.
 $summarySql = "SELECT COUNT(o.id) as total_count,
                       COALESCE(SUM(o.subtotal), 0) as total_sales,
-                      COALESCE(SUM(o.discount_amount), 0) as total_discount
+                      COALESCE(SUM(o.discount_amount), 0) as total_discount,
+                      COALESCE(SUM(o.refund_amount), 0) as total_refund
                FROM orders o
                LEFT JOIN customers c ON o.customer_id = c.id
                WHERE DATE(o.created_at) BETWEEN :summary_start_date AND :summary_end_date
-                 AND o.payment_status = 'paid' AND o.order_status != 'cancelled'";
+                 AND o.payment_status IN ('paid', 'partially_refunded') AND o.order_status != 'cancelled'";
 $summaryParams = [':summary_start_date' => $startDate, ':summary_end_date' => $endDate];
 if ($isCashier) {
     $summarySql .= " AND o.user_id = :summary_user_id";
@@ -528,7 +580,9 @@ if (!empty($search)) {
 }
 $dailySummary = db()->fetchOne($summarySql, $summaryParams);
 
-$netAmount = (float)($dailySummary['total_sales'] ?? 0) - (float)($dailySummary['total_discount'] ?? 0);
+$netAmount = (float)($dailySummary['total_sales'] ?? 0)
+    - (float)($dailySummary['total_discount'] ?? 0)
+    - (float)($dailySummary['total_refund'] ?? 0);
 
 require_once __DIR__ . '/includes/header.php';
 require_once __DIR__ . '/includes/sidebar.php';
@@ -692,7 +746,21 @@ require_once __DIR__ . '/includes/sidebar.php';
                                 <td class="p-3.5 text-stone-300"><?= e($o['customer_name'] ?? 'Walk-in') ?></td>
                                 <td class="p-3.5 text-stone-400"><?= e($o['cashier_name'] ?? 'Staff') ?></td>
                                 <td class="p-3.5">
-                                    <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase <?= $o['payment_status'] === 'paid' ? 'bg-stone-800 text-stone-300 border border-stone-700' : 'bg-amber-950 text-amber-300 border border-amber-800' ?>"><?= $o['payment_status'] === 'paid' ? e(getPaymentMethodLabel($o['payment_method'])) : 'unpaid' ?></span>
+                                    <?php
+                                    $paymentStatusClass = 'bg-amber-950 text-amber-300 border border-amber-800';
+                                    $paymentStatusLabel = 'unpaid';
+                                    if ($o['payment_status'] === 'paid') {
+                                        $paymentStatusClass = 'bg-stone-800 text-stone-300 border border-stone-700';
+                                        $paymentStatusLabel = getPaymentMethodLabel($o['payment_method']);
+                                    } elseif ($o['payment_status'] === 'partially_refunded') {
+                                        $paymentStatusClass = 'bg-orange-950 text-orange-300 border border-orange-800';
+                                        $paymentStatusLabel = 'Partially Refunded';
+                                    } elseif ($o['payment_status'] === 'refunded') {
+                                        $paymentStatusClass = 'bg-rose-950 text-rose-300 border border-rose-800';
+                                        $paymentStatusLabel = 'Refunded';
+                                    }
+                                    ?>
+                                    <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase <?= $paymentStatusClass ?>"><?= e($paymentStatusLabel) ?></span>
                                 </td>
                                 <td class="p-3.5">
                                     <?php
@@ -719,8 +787,8 @@ require_once __DIR__ . '/includes/sidebar.php';
                                                 <span>Pay Later</span>
                                             </button>
                                         <?php endif; ?>
-                                        <?php if ($o['payment_status'] === 'paid' && $o['order_status'] !== 'cancelled' && hasRole(ROLE_ADMIN)): ?>
-                                            <button onclick="promptRefundOrder(<?= $o['id'] ?>, '<?= addslashes($o['invoice_no']) ?>', '<?= number_format($o['grand_total'], 2, '.', '') ?>')" class="p-1.5 hover:bg-amber-950/60 text-amber-400 rounded-lg transition" title="Refund Order">
+                                        <?php if (in_array($o['payment_status'], ['paid', 'partially_refunded'], true) && $o['order_status'] !== 'cancelled' && hasRole(ROLE_ADMIN)): ?>
+                                            <button onclick="promptRefundOrder(<?= $o['id'] ?>, '<?= addslashes($o['invoice_no']) ?>', '<?= number_format($o['paid_amount'], 2, '.', '') ?>', '<?= number_format((float)($o['refund_amount'] ?? 0), 2, '.', '') ?>')" class="p-1.5 hover:bg-amber-950/60 text-amber-400 rounded-lg transition" title="Refund Order">
                                                 <i class="fa-solid fa-money-bill-transfer"></i>
                                             </button>
                                         <?php endif; ?>
@@ -885,9 +953,63 @@ require_once __DIR__ . '/includes/sidebar.php';
 <form id="refund-order-form" method="POST" action="orders.php" class="hidden">
     <input type="hidden" name="action" value="refund_order">
     <input type="hidden" name="order_id" id="refund_order_id">
+    <input type="hidden" name="refund_amount" id="refund_amount">
     <input type="hidden" name="refund_reason" id="refund_reason">
     <input type="hidden" name="status" value="<?= e($statusFilter) ?>">
 </form>
+
+<div id="refund-order-modal" class="modal-overlay fixed inset-0 z-[70] hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+    <div class="flex max-h-[92vh] w-full max-w-md flex-col rounded-3xl border border-stone-700 bg-stone-900 shadow-2xl">
+        <div class="flex items-start justify-between border-b border-stone-800 px-5 py-4">
+            <div class="flex items-center gap-3">
+                <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-950 text-orange-400">
+                    <i class="fa-solid fa-money-bill-transfer"></i>
+                </div>
+                <div>
+                    <h3 class="text-base font-black text-white">Process Refund</h3>
+                    <p class="mt-0.5 text-xs text-stone-400">Invoice <span id="refund-modal-invoice" class="font-bold text-stone-200"></span></p>
+                </div>
+            </div>
+            <button type="button" onclick="closeModal('refund-order-modal')" class="rounded-lg p-2 text-stone-400 transition hover:bg-stone-800 hover:text-white" aria-label="Close refund dialog">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <div class="space-y-4 px-5 py-5">
+            <div class="rounded-2xl border border-orange-900/70 bg-gradient-to-r from-orange-950/80 to-stone-900 p-4">
+                <div class="flex items-center justify-between gap-4">
+                    <div>
+                        <p class="text-[11px] font-bold uppercase tracking-wider text-orange-300">Remaining Refundable</p>
+                        <p id="refund-modal-remaining" class="mt-1 text-2xl font-black text-white"></p>
+                    </div>
+                    <i class="fa-solid fa-wallet text-3xl text-orange-700"></i>
+                </div>
+            </div>
+
+            <div>
+                <label for="refund-modal-amount" class="mb-2 block text-xs font-bold text-stone-300">Refund Amount <span class="text-orange-400">*</span></label>
+                <div class="flex overflow-hidden rounded-xl border border-stone-700 bg-stone-800 focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-500/20">
+                    <span class="flex items-center border-r border-stone-700 px-4 text-sm font-black text-orange-400"><?= e($currency) ?></span>
+                    <input type="number" id="refund-modal-amount" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" class="min-w-0 flex-1 border-0 bg-transparent px-4 py-3.5 text-lg font-black text-white outline-none">
+                </div>
+                <p id="refund-modal-amount-error" class="mt-1.5 hidden text-xs font-semibold text-rose-400"></p>
+            </div>
+
+            <div>
+                <label for="refund-modal-reason" class="mb-2 block text-xs font-bold text-stone-300">Reason / Remark <span class="text-orange-400">*</span></label>
+                <textarea id="refund-modal-reason" rows="3" placeholder="Example: Customer returned one item" class="w-full resize-none rounded-xl border border-stone-700 bg-stone-800 px-4 py-3 text-sm text-white placeholder-stone-500 outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"></textarea>
+                <p id="refund-modal-reason-error" class="mt-1.5 hidden text-xs font-semibold text-rose-400"></p>
+            </div>
+        </div>
+
+        <div class="flex gap-3 border-t border-stone-800 px-5 py-4">
+            <button type="button" onclick="closeModal('refund-order-modal')" class="flex-1 rounded-xl border border-stone-700 bg-stone-800 py-3 text-sm font-bold text-stone-300 transition hover:bg-stone-700">Cancel</button>
+            <button type="button" onclick="submitRefundOrder()" class="flex-1 rounded-xl bg-orange-600 py-3 text-sm font-black text-white shadow-lg shadow-orange-950/40 transition hover:bg-orange-500">
+                <i class="fa-solid fa-check mr-2"></i>Confirm Refund
+            </button>
+        </div>
+    </div>
+</div>
 
 <script>
 let activeGridPaymentTotal = 0;
@@ -1217,24 +1339,63 @@ async function promptVoidOrder(id, inv) {
   }
 }
 
-async function promptRefundOrder(id, inv, amount) {
-    const { value: reason } = await Swal.fire({
-        title: `Refund Order #${inv}?`,
-        html: `Refund amount: <b><?= e($currency) ?> ${amount}</b>`,
-        input: 'text',
-        inputLabel: 'Reason for refund',
-        inputPlaceholder: 'e.g. Customer request / Incorrect item',
-        showCancelButton: true,
-        confirmButtonColor: '#d97706',
-        confirmButtonText: 'Refund Order',
-        inputValidator: value => !value ? 'A refund reason is required.' : undefined
-    });
+let refundOrderId = 0;
+let refundableAmount = 0;
 
-    if (reason) {
-        document.getElementById('refund_order_id').value = id;
-        document.getElementById('refund_reason').value = reason;
-        document.getElementById('refund-order-form').submit();
+function promptRefundOrder(id, inv, paidAmount, alreadyRefunded) {
+    refundOrderId = Number(id);
+    refundableAmount = Math.max(0, Number(paidAmount) - Number(alreadyRefunded || 0));
+
+    document.getElementById('refund-modal-invoice').textContent = inv;
+    document.getElementById('refund-modal-remaining').textContent =
+        `<?= e($currency) ?> ${refundableAmount.toFixed(2)}`;
+    document.getElementById('refund-modal-amount').value = '';
+    document.getElementById('refund-modal-amount').max = refundableAmount.toFixed(2);
+    document.getElementById('refund-modal-reason').value = '';
+    document.getElementById('refund-modal-amount-error').classList.add('hidden');
+    document.getElementById('refund-modal-reason-error').classList.add('hidden');
+    openModal('refund-order-modal');
+    window.setTimeout(() => document.getElementById('refund-modal-amount').focus(), 100);
+}
+
+function submitRefundOrder() {
+    const amountInput = document.getElementById('refund-modal-amount');
+    const reasonInput = document.getElementById('refund-modal-reason');
+    const amountError = document.getElementById('refund-modal-amount-error');
+    const reasonError = document.getElementById('refund-modal-reason-error');
+    const amount = Number(amountInput.value);
+    const reason = reasonInput.value.trim();
+    let valid = true;
+
+    amountError.classList.add('hidden');
+    reasonError.classList.add('hidden');
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+        amountError.textContent = 'Enter a refund amount greater than zero.';
+        amountError.classList.remove('hidden');
+        amountInput.focus();
+        valid = false;
+    } else if (amount > refundableAmount + 0.009) {
+        amountError.textContent =
+            `Refund cannot exceed <?= e($currency) ?> ${refundableAmount.toFixed(2)}.`;
+        amountError.classList.remove('hidden');
+        amountInput.focus();
+        valid = false;
     }
+
+    if (!reason) {
+        reasonError.textContent = 'Please enter a reason or remark.';
+        reasonError.classList.remove('hidden');
+        if (valid) reasonInput.focus();
+        valid = false;
+    }
+
+    if (!valid) return;
+
+    document.getElementById('refund_order_id').value = String(refundOrderId);
+    document.getElementById('refund_amount').value = amount.toFixed(2);
+    document.getElementById('refund_reason').value = reason;
+    document.getElementById('refund-order-form').submit();
 }
 </script>
 

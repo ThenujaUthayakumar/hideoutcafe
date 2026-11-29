@@ -8,6 +8,7 @@ requireRole([ROLE_ADMIN, ROLE_MANAGER]);
 $title = 'Reports & Analytics';
 $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? '$';
+ensureOrderRefundSchema();
 
 $startDate = $_GET['start_date'] ?? date('Y-m-01');
 $endDate = $_GET['end_date'] ?? date('Y-m-d');
@@ -57,10 +58,11 @@ $kpi = db()->fetchOne(
         COUNT(id) as total_orders,
         COALESCE(SUM(subtotal), 0) as total_subtotal,
         COALESCE(SUM(discount_amount), 0) as total_discount,
+        COALESCE(SUM(refund_amount), 0) as total_refund,
         COALESCE(SUM(service_charge), 0) as total_service,
-        COALESCE(SUM(subtotal - discount_amount), 0) as net_amount
+        COALESCE(SUM(subtotal - discount_amount - refund_amount), 0) as net_amount
      FROM orders 
-     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status = 'paid' AND order_status != 'cancelled'",
+     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status IN ('paid','partially_refunded') AND order_status != 'cancelled'",
     [':s' => $startDate, ':e' => $endDate]
 );
 
@@ -80,9 +82,9 @@ $netProfit = ($kpi['net_amount'] ?? 0) - ($expenseSummary['total'] ?? 0);
 
 // Payment breakdown
 $paymentBreakdown = db()->fetchAll(
-    "SELECT payment_method, COUNT(id) as count, SUM(grand_total) as total 
+    "SELECT payment_method, COUNT(id) as count, SUM(grand_total - refund_amount) as total
      FROM orders 
-     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status = 'paid' AND order_status != 'cancelled' 
+     WHERE DATE(created_at) BETWEEN :s AND :e AND payment_status IN ('paid','partially_refunded') AND order_status != 'cancelled'
      GROUP BY payment_method",
     [':s' => $startDate, ':e' => $endDate]
 );
@@ -92,7 +94,7 @@ $productSales = db()->fetchAll(
     "SELECT oi.product_name, SUM(oi.quantity) as total_qty, SUM(oi.subtotal) as total_sales 
      FROM order_items oi 
      JOIN orders o ON oi.order_id = o.id 
-     WHERE DATE(o.created_at) BETWEEN :s AND :e AND o.payment_status = 'paid' AND o.order_status != 'cancelled'
+     WHERE DATE(o.created_at) BETWEEN :s AND :e AND o.payment_status IN ('paid','partially_refunded') AND o.order_status != 'cancelled'
      GROUP BY oi.product_name 
      ORDER BY total_sales DESC 
      LIMIT 10",
@@ -109,7 +111,7 @@ $cashierSales = db()->fetchAll(
      FROM orders o
      JOIN users u ON o.user_id = u.id
      WHERE DATE(o.created_at) BETWEEN :s AND :e
-       AND o.payment_status = 'paid'
+       AND o.payment_status IN ('paid','partially_refunded')
        AND o.order_status != 'cancelled'
      GROUP BY u.id, u.name
      ORDER BY total_collected DESC",
