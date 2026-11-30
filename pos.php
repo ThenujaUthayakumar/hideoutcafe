@@ -106,6 +106,9 @@ require_once __DIR__ . '/includes/header.php';
                 <?php endforeach; ?>
             </div>
             <div id="pos-promotion-hint" class="hidden rounded-xl border border-red-900/70 bg-red-950/30 px-3 py-2 text-[11px] leading-relaxed text-red-100"></div>
+            <button type="button" id="pos-promotion-back-button" onclick="PosApp.setCategory('promotions')" class="hidden text-left text-[11px] font-bold text-emerald-300 hover:text-emerald-200">
+                <i class="fa-solid fa-arrow-left mr-1"></i>Choose another offer
+            </button>
         </div>
         <div class="flex-1 overflow-y-auto p-4 sm:p-5">
             <div id="pos-promotions-grid" class="hidden grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -113,20 +116,50 @@ require_once __DIR__ . '/includes/header.php';
                 $posPromotions = array_values(array_filter($activePromotions, static function ($promotion) {
                     $isProductOffer = in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)
                         && !empty($promotion['analysis_product_ids']);
-                    $isStandaloneFixedOffer = !in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)
-                        && ($promotion['discount_type'] ?? '') === 'fixed';
-                    return $isProductOffer || $isStandaloneFixedOffer;
+                    $isStandaloneOffer = !in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true);
+                    return $isProductOffer || $isStandaloneOffer;
                 }));
                 ?>
                 <?php foreach ($posPromotions as $promotion): ?>
-                    <button type="button" onclick="PosApp.setPromotion(<?= (int)$promotion['id'] ?>)" class="rounded-2xl border border-red-900/70 bg-gradient-to-br from-red-950/70 to-stone-900 p-4 text-left shadow-md transition hover:border-red-500 hover:bg-red-950">
+                    <div data-promotion-card="<?= (int)$promotion['id'] ?>" class="rounded-2xl border border-red-900/70 bg-gradient-to-br from-red-950/70 to-stone-900 p-4 text-left shadow-md transition">
+                    <button type="button" onclick="PosApp.setPromotion(<?= (int)$promotion['id'] ?>)" aria-pressed="false" class="w-full text-left">
                         <span class="flex items-start justify-between gap-3">
                             <span class="text-sm font-extrabold text-white"><?= e($promotion['name']) ?></span>
                             <i class="fa-solid fa-arrow-right mt-0.5 text-xs text-red-300"></i>
                         </span>
                         <span class="mt-2 block text-xs font-bold text-emerald-300"><?= e(getPromotionOfferSummary($promotion, $currency)) ?></span>
-                        <span class="mt-2 block text-[11px] leading-relaxed text-stone-400"><?php if (in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y'], true)): ?>Choose this offer, add enough of one selected buy product, and add its selected free reward product to the order.<?php elseif ($promotion['promotion_type'] === 'combo'): ?>Choose this offer to view its products and add the required items to the order.<?php else: ?>Choose this offer to apply its fixed discount when the order qualifies.<?php endif; ?></span>
+                        <span class="mt-2 block text-[11px] leading-relaxed text-stone-400"><?php if (in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y'], true)): ?>Tap to select. Add the buy items; POS adds the free reward when you qualify.<?php elseif ($promotion['promotion_type'] === 'combo'): ?>Tap to select. Add the required items and POS applies the bundle price.<?php else: ?>Tap to add or remove this offer. Its discount is calculated separately when the order qualifies.<?php endif; ?></span>
+                        <span class="promotion-card-state mt-3 inline-flex rounded-lg border border-stone-600 px-2 py-1 text-[10px] font-bold text-stone-300">Add offer</span>
                     </button>
+                    <?php if (in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)): ?>
+                    <?php $buyOptionIds = array_map('intval', explode(',', (string)($promotion['analysis_product_ids'] ?? ''))); ?>
+                    <?php $secondOptionIds = array_map('intval', explode(',', (string)($promotion['second_product_ids'] ?? ''))); ?>
+                    <div class="mt-3 grid gap-2" onclick="event.stopPropagation()">
+                        <label class="text-[10px] font-bold text-stone-300">Promotion sets
+                            <input type="number" min="1" max="99" value="1" id="promotion-sets-<?= (int)$promotion['id'] ?>" onchange="PosApp.updatePromotionModifierLimits(<?= (int)$promotion['id'] ?>)" class="mt-1 w-full rounded-lg border border-stone-700 bg-stone-800 px-2 py-2 text-xs text-white">
+                        </label>
+                        <label class="text-[10px] font-bold text-stone-300">Choose <?= $promotion['promotion_type'] === 'combo' ? 'Group 1 product' : 'eligible product' ?>
+                            <select id="promotion-product-<?= (int)$promotion['id'] ?>" onchange="PosApp.renderPromotionModifiers(<?= (int)$promotion['id'] ?>, 1)" class="mt-1 w-full rounded-lg border border-stone-700 bg-stone-800 px-2 py-2 text-xs text-white">
+                                <?php foreach ($products as $productOption): if (!in_array((int)$productOption['id'], $buyOptionIds, true)) continue; ?>
+                                <option value="<?= (int)$productOption['id'] ?>"><?= e($productOption['name']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <div id="promotion-modifiers-<?= (int)$promotion['id'] ?>-1" class="hidden rounded-lg border border-stone-700 bg-stone-900 p-2"></div>
+                        <?php if ($promotion['promotion_type'] === 'combo'): ?>
+                        <label class="text-[10px] font-bold text-stone-300">Choose Group 2 product
+                            <select id="promotion-second-product-<?= (int)$promotion['id'] ?>" onchange="PosApp.renderPromotionModifiers(<?= (int)$promotion['id'] ?>, 2)" class="mt-1 w-full rounded-lg border border-stone-700 bg-stone-800 px-2 py-2 text-xs text-white">
+                                <?php foreach ($products as $productOption): if (!in_array((int)$productOption['id'], $secondOptionIds, true)) continue; ?>
+                                <option value="<?= (int)$productOption['id'] ?>"><?= e($productOption['name']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <div id="promotion-modifiers-<?= (int)$promotion['id'] ?>-2" class="hidden rounded-lg border border-stone-700 bg-stone-900 p-2"></div>
+                        <?php endif; ?>
+                        <button type="button" onclick="PosApp.applyPromotionOffer(<?= (int)$promotion['id'] ?>)" class="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-600">Add selected offer sets</button>
+                    </div>
+                    <?php endif; ?>
+                    </div>
                 <?php endforeach; ?>
                 <?php if (!$posPromotions): ?>
                     <div class="rounded-2xl border border-stone-800 bg-stone-900 p-5 text-sm text-stone-300 sm:col-span-2 xl:col-span-3">

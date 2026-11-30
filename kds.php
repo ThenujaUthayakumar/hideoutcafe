@@ -35,7 +35,21 @@ if (!empty($orderIds)) {
     $stmt->execute($orderIds);
     $items = $stmt->fetchAll();
     foreach ($items as $it) {
-        $itemsByOrder[$it['order_id']][] = $it;
+        $itemQuantity = max(0, (int)($it['quantity'] ?? 0));
+        $key = implode('|', [
+            (int)($it['product_id'] ?? 0),
+            (string)($it['variant_name'] ?? ''),
+            (string)($it['modifiers_json'] ?? '[]'),
+            (string)($it['notes'] ?? '')
+        ]);
+        $orderId = (int)$it['order_id'];
+        if (!isset($itemsByOrder[$orderId][$key])) {
+            $itemsByOrder[$orderId][$key] = $it;
+            $itemsByOrder[$orderId][$key]['quantity'] = 0;
+            $itemsByOrder[$orderId][$key]['promotion_free_quantity'] = 0;
+        }
+        $itemsByOrder[$orderId][$key]['quantity'] += $itemQuantity;
+        $itemsByOrder[$orderId][$key]['promotion_free_quantity'] += max(0, (int)($it['promotion_free_quantity'] ?? 0));
     }
 }
 
@@ -90,6 +104,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     <?= $minutesAgo ?>m ago
                                 </span>
                             </div>
+                            <p class="mt-1 text-[10px] text-stone-500"><?= date('d-M-Y h:i A', strtotime($ord['created_at'])) ?></p>
                             <div class="mt-2 flex items-center justify-between">
                                 <span class="font-extrabold text-sm text-white uppercase"><?= e(str_replace('_', ' ', $ord['order_type'])) ?></span>
                                 <?php if (!empty($ord['table_name'])): ?>

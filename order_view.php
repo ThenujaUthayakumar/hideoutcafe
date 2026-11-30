@@ -198,6 +198,30 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
         </div>
 
         <!-- Items Table -->
+        <?php
+        $viewPromotionBreakdown = !empty($order['promotion_breakdown']) ? json_decode((string)$order['promotion_breakdown'], true) : [];
+        if (!is_array($viewPromotionBreakdown)) $viewPromotionBreakdown = [];
+        $promotionPaidQuantities = [];
+        foreach ($viewPromotionBreakdown as $viewPromotion) {
+            foreach (($viewPromotion['items'] ?? []) as $promotionItem) {
+                $itemId = (int)($promotionItem['item_id'] ?? 0);
+                if ($itemId > 0) $promotionPaidQuantities[$itemId] = ($promotionPaidQuantities[$itemId] ?? 0) + max(0, (int)($promotionItem['quantity'] ?? 0));
+            }
+        }
+        $getPromotionItemAddonTotal = static function (array $promotionItem) use ($items): float {
+            if ((float)($promotionItem['addon_total'] ?? 0) > 0) return (float)$promotionItem['addon_total'];
+            foreach ($items as $orderItem) {
+                if ((int)($orderItem['id'] ?? 0) !== (int)($promotionItem['item_id'] ?? 0)) continue;
+                $modifiers = !empty($orderItem['modifiers_json']) ? json_decode((string)$orderItem['modifiers_json'], true) : [];
+                $perItem = array_sum(array_map(static function ($modifier) {
+                    return max(0, (float)($modifier['price'] ?? 0));
+                }, is_array($modifiers) ? $modifiers : []));
+                return $perItem * max(0, (int)($promotionItem['quantity'] ?? 0));
+            }
+            return 0.0;
+        };
+        $hasOrderPromotions = !empty($order['promotion_ids']) || !empty($order['promotion_id']);
+        ?>
         <div class="py-6">
             <table class="w-full text-xs text-left">
                 <thead class="bg-stone-100 text-stone-700 font-bold uppercase text-[10px] tracking-wider rounded-xl">
@@ -229,6 +253,11 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
                     $it = $presentationItem['item'];
                     $paidQuantity = (int)$presentationItem['quantity'];
                     $paidSubtotal = (float)$presentationItem['subtotal'];
+                    $offerQuantity = min($paidQuantity, (int)($promotionPaidQuantities[(int)$it['id']] ?? 0));
+                    $paidQuantity = max(0, $paidQuantity - $offerQuantity);
+                    $paidSubtotal = (int)$presentationItem['quantity'] > 0
+                        ? $paidSubtotal * $paidQuantity / (int)$presentationItem['quantity']
+                        : 0;
                     ?>
                     <?php if ($paidQuantity > 0): ?>
                     <tr>
@@ -265,15 +294,41 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             return (int)($item['promotion_free_quantity'] ?? 0) > 0;
         }));
         ?>
-        <?php if ($promotionFreeItems): ?>
+        <?php $viewPromotionBreakdown = !empty($order['promotion_breakdown']) ? json_decode((string)$order['promotion_breakdown'], true) : []; ?>
+        <?php if ($viewPromotionBreakdown || $promotionFreeItems): ?>
         <div class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs">
-            <h4 class="mb-2 font-black uppercase tracking-wider text-emerald-800">Promotions</h4>
+            <div class="mb-2 grid grid-cols-[1fr_3rem_7rem] gap-2 font-black uppercase tracking-wider text-emerald-800"><span>Promotion</span><span class="text-center">QTY</span><span class="text-right">Amount</span></div>
+            <?php if (is_array($viewPromotionBreakdown) && $viewPromotionBreakdown): ?>
+                <?php foreach ($viewPromotionBreakdown as $viewPromotion): ?>
+                <div class="mb-2 text-emerald-900">
+                    <div class="grid grid-cols-[1fr_3rem_7rem] gap-2 font-bold">
+                        <span><?= e($viewPromotion['name'] ?? 'Promotion') ?></span>
+                        <span class="text-center"><?= (int)($viewPromotion['set_count'] ?? 1) ?></span>
+                        <span class="text-right"><?= $currency ?> <?= number_format((float)($viewPromotion['offer_total'] ?? 0), 2) ?></span>
+                    </div>
+                    <?php foreach (($viewPromotion['items'] ?? []) as $promotionItem): ?>
+                    <div class="flex justify-between gap-3 pl-2 text-emerald-800">
+                        <span><?= e($promotionItem['product_name'] ?? 'Item') ?> × <?= (int)($promotionItem['quantity'] ?? 0) ?></span>
+                        <?php $promotionItemAddonTotal = $getPromotionItemAddonTotal($promotionItem); ?>
+                        <span><?= $promotionItemAddonTotal > 0 ? $currency . ' ' . number_format($promotionItemAddonTotal, 2) : '' ?></span>
+                    </div>
+                    <?php endforeach; ?>
+                    <?php foreach (($viewPromotion['free_items'] ?? []) as $freeItem): ?>
+                    <div class="flex justify-between gap-3 pl-2 text-emerald-900">
+                        <span>🎁 <?= e($freeItem['product_name'] ?? 'Item') ?> × <?= (int)($freeItem['quantity'] ?? 0) ?> <strong>(FREE)</strong></span>
+                        <span class="font-black">0.00</span>
+                    </div>
+                    <?php endforeach; ?>
+                </div>
+                <?php endforeach; ?>
+            <?php else: ?>
             <?php foreach ($promotionFreeItems as $item): ?>
             <div class="flex justify-between gap-3 text-emerald-900">
                 <span><?= e($item['product_name']) ?> × <?= (int)$item['promotion_free_quantity'] ?></span>
                 <span class="font-black">FREE</span>
             </div>
             <?php endforeach; ?>
+            <?php endif; ?>
         </div>
         <?php endif; ?>
 
@@ -292,15 +347,12 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             <div class="space-y-2 bg-stone-50 p-4 rounded-2xl border border-stone-100">
                 <div class="flex justify-between text-stone-600">
                     <span>Subtotal:</span>
-                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format((float)$billPresentation['subtotal'], 2) ?></span>
+                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format(max(0, (float)$order['grand_total'] - (float)($order['tax_amount'] ?? 0) - (float)($order['service_charge'] ?? 0)), 2) ?></span>
                 </div>
-                <?php $discountAmount = (float)$billPresentation['normal_discount']; ?>
-                <?php if ($discountAmount > 0): ?>
-                <div class="flex justify-between text-rose-700 font-bold">
-                    <span>Discount:</span>
-                    <span>-<?= $currency ?> <?= number_format($discountAmount, 2) ?></span>
-                </div>
-                <?php endif; ?>
+                <?php
+                $viewPromotionBreakdown = !empty($order['promotion_breakdown']) ? json_decode((string)$order['promotion_breakdown'], true) : [];
+                if (!is_array($viewPromotionBreakdown)) $viewPromotionBreakdown = [];
+                ?>
                 <?php if ($order['tax_amount'] > 0): ?>
                 <div class="flex justify-between text-stone-600">
                     <span>Tax (<?= e($settings['tax_rate'] ?? '0') ?>%):</span>

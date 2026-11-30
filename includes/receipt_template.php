@@ -13,10 +13,41 @@ $formatReceiptAmount = static function ($amount): string {
 $promotionFreeItems = array_values(array_filter($order['items'], static function ($item) {
     return (int)($item['promotion_free_quantity'] ?? 0) > 0;
 }));
+$getPromotionItemAddonTotal = static function (array $promotionItem) use ($order): float {
+    if ((float)($promotionItem['addon_total'] ?? 0) > 0) return (float)$promotionItem['addon_total'];
+    foreach ($order['items'] as $orderItem) {
+        if ((int)($orderItem['id'] ?? 0) !== (int)($promotionItem['item_id'] ?? 0)) continue;
+        $modifiers = !empty($orderItem['modifiers_json']) ? json_decode((string)$orderItem['modifiers_json'], true) : [];
+        $perItem = array_sum(array_map(static function ($modifier) {
+            return max(0, (float)($modifier['price'] ?? 0));
+        }, is_array($modifiers) ? $modifiers : []));
+        return $perItem * max(0, (int)($promotionItem['quantity'] ?? 0));
+    }
+    return 0.0;
+};
 
 // Build per-promotion breakdown for receipt
 $receiptPromotions = [];
-if (!empty($order['promotion_names'])) {
+if (!empty($order['promotion_breakdown'])) {
+    $savedBreakdown = json_decode((string)$order['promotion_breakdown'], true);
+    if (is_array($savedBreakdown)) {
+        foreach ($savedBreakdown as $savedPromotion) {
+            $receiptPromotions[] = [
+                'name' => (string)($savedPromotion['name'] ?? 'Promotion'),
+                'type' => (string)($savedPromotion['type'] ?? ''),
+                'set_count' => max(1, (int)($savedPromotion['set_count'] ?? 1)),
+                'discount' => max(0, (float)($savedPromotion['discount'] ?? 0)),
+                'offer_total' => max(0, (float)($savedPromotion['offer_total'] ?? 0)),
+                'offer_addons' => is_array($savedPromotion['offer_addons'] ?? null) ? $savedPromotion['offer_addons'] : [],
+                'items' => is_array($savedPromotion['items'] ?? null) ? $savedPromotion['items'] : [],
+                'free_items' => is_array($savedPromotion['free_items'] ?? null)
+                    ? $savedPromotion['free_items']
+                    : []
+            ];
+        }
+    }
+}
+if (empty($receiptPromotions) && !empty($order['promotion_names'])) {
     $promoNames = explode(' | ', (string)$order['promotion_names']);
     $promoIds   = !empty($order['promotion_ids']) ? explode(',', (string)$order['promotion_ids']) : [];
     // If multiple promotions recorded, show each; otherwise show combined
@@ -25,21 +56,43 @@ if (!empty($order['promotion_names'])) {
         // We'll show total promotion discount split equally (names are shown separately)
         $perPromo = $totalPromoDiscount / count($promoNames);
         foreach ($promoNames as $pName) {
-            $receiptPromotions[] = ['name' => trim($pName), 'discount' => $perPromo, 'free_items' => []];
+            $receiptPromotions[] = ['name' => trim($pName), 'type' => '', 'discount' => $perPromo, 'free_items' => []];
         }
     } else {
-        $receiptPromotions[] = ['name' => trim($promoNames[0]), 'discount' => $totalPromoDiscount, 'free_items' => []];
+        $receiptPromotions[] = ['name' => trim($promoNames[0]), 'type' => '', 'discount' => $totalPromoDiscount, 'free_items' => []];
     }
     // Attach free items to first promotion that has them
     if (!empty($promotionFreeItems) && !empty($receiptPromotions)) {
         $receiptPromotions[0]['free_items'] = $promotionFreeItems;
     }
-} elseif (!empty($order['promotion_id'])) {
+} elseif (empty($receiptPromotions) && !empty($order['promotion_id'])) {
     // Legacy single promotion
     $totalPromoDiscount = max(0, (float)($order['promotion_discount'] ?? 0));
     if ($totalPromoDiscount > 0) {
         $promoName = $billPresentation['promotion_name'] ?? 'Promotion';
         $receiptPromotions[] = ['name' => $promoName, 'discount' => $totalPromoDiscount, 'free_items' => $promotionFreeItems];
+    }
+}
+if (!empty($promotionFreeItems) && !empty($receiptPromotions)
+    && empty(array_filter($receiptPromotions, static function ($promotion) {
+        return !empty($promotion['free_items']);
+    }))) {
+    $freePromotionIndex = 0;
+    foreach ($receiptPromotions as $index => $receiptPromotion) {
+        if (in_array($receiptPromotion['type'] ?? '', ['bogo', 'buy_x_get_y'], true)) {
+            $freePromotionIndex = $index;
+            break;
+        }
+    }
+    $receiptPromotions[$freePromotionIndex]['free_items'] = $promotionFreeItems;
+}
+$promotionPaidQuantities = [];
+foreach ($receiptPromotions as $receiptPromotion) {
+    foreach (($receiptPromotion['items'] ?? []) as $promotionItem) {
+        $itemId = (int)($promotionItem['item_id'] ?? 0);
+        if ($itemId > 0) {
+            $promotionPaidQuantities[$itemId] = ($promotionPaidQuantities[$itemId] ?? 0) + max(0, (int)($promotionItem['quantity'] ?? 0));
+        }
     }
 }
 ?>
@@ -67,7 +120,7 @@ if (!empty($order['promotion_names'])) {
             <span class="receipt-meta-value"><?= e($order['cashier_name'] ?? 'Staff') ?></span>
         </div>
         <div class="receipt-meta-inline">
-            <span class="font-normal"><?= date('d-M-y H:i', strtotime($order['created_at'])) ?></span>
+            <span class="font-normal"><?= date('d-M-Y H:i', strtotime($order['created_at'])) ?></span>
             <span class="uppercase font-normal"><?= e(str_replace('_', ' ', $order['order_type'])) ?></span>
             <?php if (!empty($order['table_name'])): ?>
                 <span class="font-normal"><?= e($order['table_name']) ?></span>
@@ -113,6 +166,11 @@ if (!empty($order['promotion_names'])) {
             }
             $paidQuantity = (int)$presentationItem['quantity'];
             $paidSubtotal = (float)$presentationItem['subtotal'];
+            $offerQuantity = min($paidQuantity, (int)($promotionPaidQuantities[(int)$item['id']] ?? 0));
+            $paidQuantity = max(0, $paidQuantity - $offerQuantity);
+            $paidSubtotal = (int)$presentationItem['quantity'] > 0
+                ? $paidSubtotal * $paidQuantity / (int)$presentationItem['quantity']
+                : 0;
             ?>
             <?php if ($paidQuantity > 0): ?>
             <tr>
@@ -138,16 +196,26 @@ if (!empty($order['promotion_names'])) {
     <?php if (!empty($receiptPromotions)): ?>
     <!-- Promotions Section — each promotion listed separately -->
     <div class="border-t border-dashed border-stone-500 pt-1 pb-1 text-xs">
-        <div class="font-bold uppercase tracking-wide mb-1">— Promotions Applied —</div>
+        <div class="grid grid-cols-[1fr_2.5em_5em] gap-1 font-bold uppercase tracking-wide">
+            <!-- <span>Promotion</span><span class="text-center">QTY</span><span class="text-right">Amount</span> -->
+        </div>
         <?php foreach ($receiptPromotions as $rp): ?>
         <div class="mt-1">
-            <div class="flex justify-between gap-2 font-semibold">
+            <div class="grid grid-cols-[1fr_2.5em_5em] gap-1 font-semibold">
                 <span><?= e($rp['name']) ?></span>
-                <span class="font-bold">-<?= number_format((float)$rp['discount'], 2) ?></span>
+                <span class="text-center"><?= (int)($rp['set_count'] ?? 1) ?></span>
+                <span class="text-right"><?= number_format((float)($rp['offer_total'] ?? 0), 2) ?></span>
             </div>
+            <?php foreach (($rp['items'] ?? []) as $promotionItem): ?>
+            <div class="flex justify-between pl-2 text-stone-600">
+                <span><?= e($promotionItem['product_name'] ?? 'Item') ?> × <?= (int)($promotionItem['quantity'] ?? 0) ?></span>
+                <?php $promotionItemAddonTotal = $getPromotionItemAddonTotal($promotionItem); ?>
+                <span><?= $promotionItemAddonTotal > 0 ? number_format($promotionItemAddonTotal, 2) : '' ?></span>
+            </div>
+            <?php endforeach; ?>
             <?php foreach ($rp['free_items'] as $freeItem): ?>
             <div class="flex justify-between gap-2 pl-2 text-stone-600">
-                <span>🎁 <?= e($freeItem['product_name']) ?> × <?= (int)$freeItem['promotion_free_quantity'] ?> <span class="font-bold">(FREE)</span></span>
+                <span><?= e($freeItem['product_name']) ?> × <?= (int)($freeItem['quantity'] ?? $freeItem['promotion_free_quantity'] ?? 0) ?></span>
                 <span>0.00</span>
             </div>
             <?php endforeach; ?>
@@ -162,22 +230,8 @@ if (!empty($order['promotion_names'])) {
     <div class="text-sm space-y-1">
         <div class="flex justify-between font-normal">
             <span>Subtotal:</span>
-            <span> <?= number_format((float)$billPresentation['subtotal'], 2) ?></span>
+            <span> <?= number_format(max(0, (float)$order['grand_total'] - (float)($order['tax_amount'] ?? 0) - (float)($order['service_charge'] ?? 0)), 2) ?></span>
         </div>
-        <?php if (!empty($receiptPromotions)): ?>
-        <?php foreach ($receiptPromotions as $rp): ?>
-        <div class="flex justify-between font-normal text-xs">
-            <span><?= e($rp['name']) ?>:</span>
-            <span>-<?= number_format((float)$rp['discount'], 2) ?></span>
-        </div>
-        <?php endforeach; ?>
-        <?php endif; ?>
-        <?php if ($discountAmount > 0): ?>
-        <div class="flex justify-between font-normal">
-            <span>Discount:</span>
-            <span>-<?= number_format($discountAmount, 2) ?></span>
-        </div>
-        <?php endif; ?>
         <div class="flex justify-between text-sm font-black pt-0.5">
             <span>Total:</span>
             <span><?= number_format($order['grand_total'], 2) ?></span>

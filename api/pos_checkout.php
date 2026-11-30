@@ -129,11 +129,13 @@ try {
             $productDiscountAmount += $lineDiscount;
         } else {
             $lineDiscount = 0.0;
-            $eligibleSubtotal += $itemSubtotal;
-            $eligibleUnitValue = $itemSubtotal / $qty;
-            $minimumEligibleLine = $minimumEligibleLine <= 0
-                ? $eligibleUnitValue
-                : min($minimumEligibleLine, $eligibleUnitValue);
+            if (empty($item['promotion_id'])) {
+                $eligibleSubtotal += $itemSubtotal;
+                $eligibleUnitValue = $itemSubtotal / $qty;
+                $minimumEligibleLine = $minimumEligibleLine <= 0
+                    ? $eligibleUnitValue
+                    : min($minimumEligibleLine, $eligibleUnitValue);
+            }
         }
         $modifiers   = !empty($item['modifiers']) ? json_encode($item['modifiers']) : '[]';
         $itemNotes   = sanitize($item['notes'] ?? '');
@@ -154,9 +156,13 @@ try {
         $cartLines[] = [
             'item_id' => $orderItemId,
             'product_id' => $prodId,
+            'product_name' => $prodName,
             'quantity' => $qty,
             'subtotal' => $itemSubtotal,
-            'promotion_discount' => $lineDiscount
+            'promotion_discount' => $lineDiscount,
+            'promotion_id' => !empty($item['promotion_id']) ? (int)$item['promotion_id'] : null,
+            'modifiers_json' => $modifiers,
+            'modifiers' => is_array($item['modifiers'] ?? null) ? $item['modifiers'] : []
         ];
 
         // Deduct inventory if track_stock is enabled
@@ -176,6 +182,13 @@ try {
     }
 
     $orderDiscountBase = max(0, $eligibleSubtotal);
+    $promotionSpendSubtotal = $grossSubtotal;
+    foreach ($cartLines as $line) {
+        if (!empty($line['promotion_id'])) {
+            $promotionSpendSubtotal -= max(0, (float)$line['subtotal']);
+        }
+    }
+    $promotionSpendSubtotal = max(0, $promotionSpendSubtotal);
 
     // --- Process ALL selected promotions ---
     $appliedPromotions = []; // ['id' => X, 'name' => Y, 'discount' => Z, 'free_quantities' => [...]]
@@ -196,7 +209,7 @@ try {
             if (!$promo) continue;
 
             $promoQualifies = true;
-            if ($promo['promotion_type'] === 'minimum_spend') $promoQualifies = $grossSubtotal >= (float)$promo['minimum_spend'];
+            if ($promo['promotion_type'] === 'minimum_spend') $promoQualifies = $promotionSpendSubtotal >= (float)$promo['minimum_spend'];
             if ($promo['promotion_type'] === 'loyalty') $promoQualifies = $customer && (float)$customer['loyalty_points'] >= (float)$promo['minimum_points'];
             if ($promo['promotion_type'] === 'first_order') $promoQualifies = (bool)$isFirstOrder;
             if (!$promoQualifies) continue;
@@ -207,9 +220,9 @@ try {
             if (in_array($promo['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)) {
                 $promoDiscountAmount = min(
                     calculateProductPromotionDiscount($promo, $cartLines),
-                    max(0, $grossSubtotal - $productDiscountAmount - $minimumEligibleLine - $totalPromotionDiscountAmount)
+                    max(0, $grossSubtotal - $productDiscountAmount - $totalPromotionDiscountAmount)
                 );
-                if ($promoDiscountAmount > 0 && in_array($promo['promotion_type'], ['bogo', 'buy_x_get_y'], true)) {
+                if (in_array($promo['promotion_type'], ['bogo', 'buy_x_get_y'], true)) {
                     $promoFreeQuantities = calculateProductPromotionFreeQuantities($promo, $cartLines, $promoDiscountAmount);
                     // Merge free quantities
                     foreach ($promoFreeQuantities as $itemId => $qty) {
@@ -222,17 +235,117 @@ try {
                     : (float)$promo['discount_value'];
                 $promoDiscountAmount = min(
                     $promoDiscountAmount,
-                    max(0, $orderDiscountBase - $minimumEligibleLine - $totalPromotionDiscountAmount)
+                    max(0, $orderDiscountBase - $totalPromotionDiscountAmount)
                 );
             }
 
             $promoDiscountAmount = max(0, $promoDiscountAmount);
-            if ($promoDiscountAmount > 0) {
+            if ($promoDiscountAmount > 0 || !empty($promoFreeQuantities)) {
+                $promotionItems = [];
+                if (in_array($promo['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)) {
+                    $taggedPromotionLines = array_values(array_filter($cartLines, static function ($line) use ($pid) {
+                        return (int)($line['promotion_id'] ?? 0) === (int)$pid;
+                    }));
+                    $promotionLines = $taggedPromotionLines ?: $cartLines;
+                    $buyIds = array_values(array_filter(array_map('intval', explode(',', (string)($promo['analysis_product_ids'] ?? '')))));
+                    $secondIds = array_values(array_filter(array_map('intval', explode(',', (string)($promo['second_product_ids'] ?? '')))));
+                    $buyQty = max(1, (int)($promo['analysis_buy_quantity'] ?? $promo['buy_quantity'] ?? 1));
+                    $secondQty = max(1, (int)($promo['second_buy_quantity'] ?? 1));
+                    $eligibleCount = static function (array $ids) use ($promotionLines): int {
+                        $count = 0;
+                        foreach ($promotionLines as $line) if (in_array((int)$line['product_id'], $ids, true)) $count += (int)$line['quantity'];
+                        return $count;
+                    };
+                    $groups = $buyIds ? intdiv($eligibleCount($buyIds), $buyQty) : 0;
+                    if ($promo['promotion_type'] === 'combo' && $secondIds) $groups = min($groups, intdiv($eligibleCount($secondIds), $secondQty));
+                    $appendQualifiedItems = static function (array $ids, int $needed) use ($promotionLines, &$promotionItems): void {
+                        foreach ($promotionLines as $line) {
+                            if ($needed < 1) break;
+                            if (!in_array((int)$line['product_id'], $ids, true)) continue;
+                            $qty = min($needed, (int)$line['quantity']);
+                            $productName = (string)$line['product_name'];
+                            $lineModifiers = !empty($line['modifiers_json']) ? json_decode((string)$line['modifiers_json'], true) : [];
+                            $modifierNames = [];
+                            foreach (is_array($lineModifiers) ? $lineModifiers : [] as $modifier) {
+                                if (!empty($modifier['name'])) $modifierNames[] = (string)$modifier['name'];
+                            }
+                            if ($modifierNames) $productName .= ' (' . implode(', ', $modifierNames) . ')';
+                            $promotionItems[] = [
+                                'item_id' => (int)$line['item_id'],
+                                'product_id' => (int)$line['product_id'],
+                                'product_name' => $productName,
+                                'quantity' => $qty
+                            ];
+                            $needed -= $qty;
+                        }
+                    };
+                    if ($groups > 0) {
+                        $appendQualifiedItems($buyIds, $buyQty * $groups);
+                        if ($promo['promotion_type'] === 'combo') $appendQualifiedItems($secondIds, $secondQty * $groups);
+                    }
+                }
+                $offerTotal = 0.0;
+                $offerAddons = [];
+                foreach ($promotionItems as $promotionItemIndex => $promotionItem) {
+                    foreach ($cartLines as $line) {
+                        if ((int)$line['item_id'] !== (int)$promotionItem['item_id']) continue;
+                        $lineQuantity = max(1, (int)$line['quantity']);
+                        $unitAmount = max(0, (float)$line['subtotal'] - (float)($line['promotion_discount'] ?? 0)) / $lineQuantity;
+                        $itemModifiers = is_array($line['modifiers'] ?? null) ? $line['modifiers'] : [];
+                        $addonPerUnit = array_sum(array_map(static function ($modifier) {
+                            return max(0, (float)($modifier['price'] ?? 0));
+                        }, $itemModifiers));
+                        $itemAddonTotal = $addonPerUnit * (int)$promotionItem['quantity'];
+                        $promotionItems[$promotionItemIndex]['addon_total'] = $itemAddonTotal;
+                        $offerTotal += max(0, $unitAmount - $addonPerUnit) * (int)$promotionItem['quantity'];
+                        foreach ($itemModifiers as $modifier) {
+                            $modifierName = (string)($modifier['name'] ?? 'Add-on');
+                            $addonLabel = (string)$line['product_name'] . ': ' . $modifierName;
+                            $addonKey = (int)$promotionItem['item_id'] . ':' . $modifierName;
+                            if (!isset($offerAddons[$addonKey])) {
+                                $offerAddons[$addonKey] = [
+                                    'product_name' => $addonLabel,
+                                    'quantity' => 0,
+                                    'amount' => 0.0
+                                ];
+                            }
+                            $modifierQuantity = (int)$promotionItem['quantity'];
+                            $modifierAmount = max(0, (float)($modifier['price'] ?? 0)) * $modifierQuantity;
+                            $offerAddons[$addonKey]['quantity'] += $modifierQuantity;
+                            $offerAddons[$addonKey]['amount'] += $modifierAmount;
+                        }
+                        break;
+                    }
+                }
+                $offerAddons = array_values($offerAddons ?? []);
+                $offerAddonTotal = array_sum(array_column($offerAddons, 'amount'));
+                if ($promo['promotion_type'] === 'combo' && !empty($groups)) {
+                    $offerTotal = max(0, (float)$promo['discount_value']) * (int)$groups;
+                }
+                $freeItems = [];
+                foreach ($promoFreeQuantities as $itemId => $qty) {
+                    foreach ($cartLines as $line) {
+                        if ((int)$line['item_id'] !== (int)$itemId) continue;
+                        $freeItems[] = [
+                            'item_id' => (int)$line['item_id'],
+                            'product_id' => (int)$line['product_id'],
+                            'product_name' => (string)$line['product_name'],
+                            'quantity' => (int)$qty
+                        ];
+                        break;
+                    }
+                }
                 $appliedPromotions[] = [
                     'id'       => $pid,
                     'name'     => (string)$promo['name'],
                     'type'     => $promo['promotion_type'],
-                    'discount' => $promoDiscountAmount
+                    'set_count' => isset($groups) && in_array($promo['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true) ? (int)$groups : 1,
+                    'discount' => $promoDiscountAmount,
+                    'offer_total' => $offerTotal,
+                    'offer_addon_total' => $offerAddonTotal,
+                    'offer_addons' => $offerAddons,
+                    'items' => $promotionItems,
+                    'free_items' => $freeItems
                 ];
                 $totalPromotionDiscountAmount += $promoDiscountAmount;
                 if ($appliedPromotionId === null) $appliedPromotionId = $pid;
@@ -262,7 +375,7 @@ try {
     $discountAmt = $productDiscountAmount + $orderDiscount + $totalPromotionDiscountAmount;
     $subtotal = $grossSubtotal;
     $netSubtotal = max(0, $grossSubtotal - $productDiscountAmount - $orderDiscount - $totalPromotionDiscountAmount);
-    if ($minimumEligibleLine > 0 && $netSubtotal + 0.009 < $minimumEligibleLine) {
+    if (empty($appliedPromotions) && $minimumEligibleLine > 0 && $netSubtotal + 0.009 < $minimumEligibleLine) {
         throw new InvalidArgumentException(
             'Discount is too high. The bill must remain at least ' . number_format($minimumEligibleLine, 2) . '.'
         );
@@ -284,6 +397,7 @@ try {
             promotion_id = :promotion_id,
             promotion_ids = :promotion_ids,
             promotion_names = :promotion_names,
+            promotion_breakdown = :promotion_breakdown,
             promotion_discount = :promotion_discount,
             normal_discount = :normal_discount,
             discount_percent = :discount_percent,
@@ -296,6 +410,7 @@ try {
             ':promotion_id'      => $appliedPromotionId,
             ':promotion_ids'     => $appliedPromoIds ?: null,
             ':promotion_names'   => $appliedPromoNames ?: null,
+            ':promotion_breakdown' => $appliedPromotions ? json_encode($appliedPromotions) : null,
             ':promotion_discount'=> $productDiscountAmount + $totalPromotionDiscountAmount,
             ':normal_discount'   => $orderDiscount,
             ':discount_percent'  => $discountType === 'percentage' ? max(0, $discountVal) : 0,

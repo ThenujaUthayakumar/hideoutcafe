@@ -193,19 +193,75 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $promotions = db()->fetchAll("SELECT * FROM promotions ORDER BY id DESC");
 $promotionUsage = [];
 try {
-    $usageRows = db()->fetchAll(
-        "SELECT promotion_id,
-                COUNT(*) AS usage_count,
-                COALESCE(SUM(GREATEST(0, grand_total - refund_amount)), 0) AS net_revenue,
-                COALESCE(SUM(promotion_discount), 0) AS promotion_discount
+    $usageOrders = db()->fetchAll(
+        "SELECT promotion_id, promotion_ids, promotion_breakdown, grand_total, refund_amount
          FROM orders
-         WHERE promotion_id IS NOT NULL
+         WHERE (promotion_id IS NOT NULL OR promotion_ids IS NOT NULL OR promotion_breakdown IS NOT NULL)
            AND payment_status IN ('paid', 'partially_refunded')
-           AND order_status <> 'cancelled'
-         GROUP BY promotion_id"
+           AND order_status <> 'cancelled'"
     );
-    foreach ($usageRows as $row) {
-        $promotionUsage[(int)$row['promotion_id']] = $row;
+    foreach ($usageOrders as $order) {
+        $orderTotal = max(0, (float)$order['grand_total']);
+        $netPaid = max(0, $orderTotal - (float)($order['refund_amount'] ?? 0));
+        $revenueFactor = $orderTotal > 0 ? min(1, $netPaid / $orderTotal) : 1;
+        $breakdown = !empty($order['promotion_breakdown'])
+            ? json_decode((string)$order['promotion_breakdown'], true)
+            : null;
+        if (is_array($breakdown) && $breakdown) {
+            foreach ($breakdown as $savedPromotion) {
+                $promotionId = (int)($savedPromotion['id'] ?? 0);
+                if ($promotionId < 1) continue;
+                if (!isset($promotionUsage[$promotionId])) {
+                    $promotionUsage[$promotionId] = [
+                        'usage_count' => 0,
+                        'set_count' => 0,
+                        'offer_revenue' => 0.0,
+                        'product_quantities' => []
+                    ];
+                }
+                $promotionUsage[$promotionId]['usage_count']++;
+                $promotionUsage[$promotionId]['set_count'] += max(1, (int)($savedPromotion['set_count'] ?? 1));
+                if (array_key_exists('offer_total', $savedPromotion)) {
+                    $promotionUsage[$promotionId]['offer_revenue'] += (
+                        max(0, (float)$savedPromotion['offer_total'])
+                        + max(0, (float)($savedPromotion['offer_addon_total'] ?? 0))
+                    ) * $revenueFactor;
+                } elseif (count($breakdown) === 1) {
+                    // Older single-promotion orders stored no offer-level total.
+                    $promotionUsage[$promotionId]['offer_revenue'] += $netPaid;
+                }
+                foreach (($savedPromotion['items'] ?? []) as $item) {
+                    $productName = (string)($item['product_name'] ?? 'Item');
+                    $promotionUsage[$promotionId]['product_quantities'][$productName] =
+                        ($promotionUsage[$promotionId]['product_quantities'][$productName] ?? 0) + max(0, (int)($item['quantity'] ?? 0));
+                }
+                foreach (($savedPromotion['free_items'] ?? []) as $item) {
+                    $productName = (string)($item['product_name'] ?? 'Item') . ' (free)';
+                    $promotionUsage[$promotionId]['product_quantities'][$productName] =
+                        ($promotionUsage[$promotionId]['product_quantities'][$productName] ?? 0) + max(0, (int)($item['quantity'] ?? 0));
+                }
+            }
+            continue;
+        }
+
+        // Older orders do not have an item-level promotion breakdown. Attribute
+        // their revenue only when the order used one promotion, to avoid counting
+        // the whole order total against every selected promotion.
+        $legacyIds = array_values(array_unique(array_filter(array_map('intval', explode(',', (string)($order['promotion_ids'] ?? ''))))));
+        if (!$legacyIds && !empty($order['promotion_id'])) $legacyIds = [(int)$order['promotion_id']];
+        foreach ($legacyIds as $promotionId) {
+            if (!isset($promotionUsage[$promotionId])) {
+                $promotionUsage[$promotionId] = [
+                    'usage_count' => 0,
+                    'set_count' => 0,
+                    'offer_revenue' => 0.0,
+                    'product_quantities' => []
+                ];
+            }
+            $promotionUsage[$promotionId]['usage_count']++;
+            $promotionUsage[$promotionId]['set_count']++;
+            if (count($legacyIds) === 1) $promotionUsage[$promotionId]['offer_revenue'] += $netPaid;
+        }
     }
 } catch (Exception $e) {
     $promotionUsage = [];
@@ -308,7 +364,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                         <tr>
                             <th class="p-3.5">Promotion</th>
                             <th class="p-3.5">Products &amp; Categories</th>
-                            <th class="p-3.5 text-center">Product Count</th>
+                            <th class="p-3.5 text-center">Product Options</th>
                             <th class="p-3.5">Actual Retail Value</th>
                             <th class="p-3.5 text-right">Usage / Revenue</th>
                             <th class="p-3.5">Offer / Bundle Price</th>
@@ -358,11 +414,23 @@ require_once __DIR__ . '/includes/sidebar.php';
                                 <?php endif; ?>
                             </td>
                             <td class="p-3.5 text-right">
-                                <span class="block font-bold text-white"><?= (int)($usage['usage_count'] ?? 0) ?> orders</span>
-                                <span class="mt-0.5 block text-[10px] font-semibold text-emerald-400"><?= e($currency) ?> <?= number_format((float)($usage['net_revenue'] ?? 0), 2) ?></span>
+                                <span class="block font-bold text-white"><?= (int)($usage['usage_count'] ?? 0) ?> orders · <?= (int)($usage['set_count'] ?? 0) ?> sets</span>
+                                <?php if (!empty($usage['product_quantities'])): ?>
+                                    <?php foreach ($usage['product_quantities'] as $productName => $quantity): ?>
+                                    <span class="mt-1 block text-[10px] text-stone-300"><?= e($productName) ?> × <?= (int)$quantity ?></span>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
+                                <?php if ((float)($usage['offer_revenue'] ?? 0) > 0): ?>
+                                <span class="mt-1 block text-[10px] font-semibold text-emerald-400">Revenue: <?= e($currency) ?> <?= number_format((float)$usage['offer_revenue'], 2) ?></span>
+                                <?php else: ?>
+                                <span class="mt-1 block text-[10px] text-stone-500">Revenue: -</span>
+                                <?php endif; ?>
                             </td>
                             <td class="p-3.5 text-emerald-400 font-bold"><?= e(getPromotionOfferSummary($promotion, $currency)) ?></td>
-                            <td class="p-3.5 text-stone-400"><?= e($promotion['start_at'] ?: 'Any time') ?> to <?= e($promotion['end_at'] ?: 'No end') ?></td>
+                            <td class="p-3.5 text-stone-400">
+                                <?= !empty($promotion['start_at']) ? e(date('d-M-Y H:i', strtotime($promotion['start_at']))) : 'Any time' ?>
+                                to <?= !empty($promotion['end_at']) ? e(date('d-M-Y H:i', strtotime($promotion['end_at']))) : 'No end' ?>
+                            </td>
                             <td class="p-3.5"><span class="px-2 py-1 rounded-full <?= $promotion['status'] === 'active' ? 'bg-emerald-950 text-emerald-400' : 'bg-stone-800 text-stone-500' ?>"><?= e($promotion['status']) ?></span></td>
                             <td class="p-3.5 text-center">
                                 <button onclick='editPromotion(<?= json_encode($promotion, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' class="p-2 text-stone-300"><i class="fa-solid fa-pen"></i></button>
@@ -483,12 +551,12 @@ require_once __DIR__ . '/includes/sidebar.php';
                     </div>
                     <div class="mb-4 flex gap-3 rounded-xl border border-sky-900/70 bg-sky-950/30 p-3.5 text-xs text-sky-200">
                         <i class="fa-solid fa-circle-info mt-0.5"></i>
-                        <p>For free-item offers, each selected buy product qualifies separately, so quantities of different buy products are not combined. Add the selected free reward product to the POS cart too. For combo offers, select a fixed bundle price and fill both required product groups.</p>
+                        <p>These products are choices the cashier can make for each offer in POS. The cashier selects how many offer sets to add and chooses an eligible product; POS adds the required buy items and free rewards automatically. Combo offers use one choice from each product group.</p>
                     </div>
                     <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
                         <div class="rounded-xl border border-stone-800 bg-stone-900 p-3">
                             <div class="mb-2 flex items-start justify-between gap-3">
-                                <div><h5 class="text-xs font-bold text-stone-200">Buy products · Group 1</h5><p class="text-[10px] text-stone-500">Each product qualifies separately.</p></div>
+                                <div><h5 class="text-xs font-bold text-stone-200">Buy products · Group 1</h5><p class="text-[10px] text-stone-500">Options available for each offer set.</p></div>
                                 <span id="rule_product_count" class="shrink-0 text-[10px] text-stone-400">0 selected</span>
                             </div>
                             <input type="search" oninput="filterPromotionOptions(this, 'rule_product_options')" placeholder="Search products..." aria-label="Search buy products" class="mb-2 w-full rounded-lg border border-stone-700 bg-stone-800 px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:border-red-500 focus:outline-none">
@@ -540,7 +608,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                     </div>
                     <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
-                            <label for="rule_analysis_buy_quantity" class="mb-1.5 block text-xs font-semibold text-stone-300">Buy quantity of each product</label>
+                            <label for="rule_analysis_buy_quantity" class="mb-1.5 block text-xs font-semibold text-stone-300">Buy quantity per offer set</label>
                             <input type="number" min="1" max="999" name="analysis_buy_quantity" id="rule_analysis_buy_quantity" value="1" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-3 text-sm text-white focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20">
                         </div>
                         <div>
