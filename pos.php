@@ -68,8 +68,7 @@ require_once __DIR__ . '/includes/header.php';
 ?>
 <script>
   window.POS_MODIFIERS = <?= json_encode($modifiers, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
-    window.POS_PROMOTIONS = [];
-    window.POS_ORDER_PROMOTIONS = <?= json_encode($activePromotions) ?>;
+  window.POS_ORDER_PROMOTIONS = <?= json_encode($activePromotions, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
   window.POS_SETTINGS = {
         currencySymbol: <?= json_encode($currency) ?>,
         taxRate: <?= json_encode((float)($settings['tax_rate'] ?? 0)) ?>,
@@ -97,14 +96,44 @@ require_once __DIR__ . '/includes/header.php';
                 <button onclick="PosApp.setCategory('all')" data-category="all" class="cat-pill active flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap bg-stone-900 text-stone-300 border border-stone-800 hover:bg-stone-800 transition">
                     <i class="fa-solid fa-border-all"></i><span>All Menu</span>
                 </button>
+                <button onclick="PosApp.setCategory('promotions')" data-category="promotions" class="cat-pill flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap bg-red-950/60 text-red-200 border border-red-900 hover:bg-red-900 transition">
+                    <i class="fa-solid fa-tags"></i><span>Promotions</span>
+                </button>
                 <?php foreach ($categories as $cat): ?>
                 <button onclick="PosApp.setCategory(<?= $cat['id'] ?>)" data-category="<?= $cat['id'] ?>" class="cat-pill flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap bg-stone-900 text-stone-300 border border-stone-800 hover:bg-stone-800 transition">
                     <i class="fa-solid <?= e($cat['icon']) ?>"></i><span><?= e($cat['name']) ?></span>
                 </button>
                 <?php endforeach; ?>
             </div>
+            <div id="pos-promotion-hint" class="hidden rounded-xl border border-red-900/70 bg-red-950/30 px-3 py-2 text-[11px] leading-relaxed text-red-100"></div>
         </div>
         <div class="flex-1 overflow-y-auto p-4 sm:p-5">
+            <div id="pos-promotions-grid" class="hidden grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                <?php
+                $posPromotions = array_values(array_filter($activePromotions, static function ($promotion) {
+                    $isProductOffer = in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)
+                        && !empty($promotion['analysis_product_ids']);
+                    $isStandaloneFixedOffer = !in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)
+                        && ($promotion['discount_type'] ?? '') === 'fixed';
+                    return $isProductOffer || $isStandaloneFixedOffer;
+                }));
+                ?>
+                <?php foreach ($posPromotions as $promotion): ?>
+                    <button type="button" onclick="PosApp.setPromotion(<?= (int)$promotion['id'] ?>)" class="rounded-2xl border border-red-900/70 bg-gradient-to-br from-red-950/70 to-stone-900 p-4 text-left shadow-md transition hover:border-red-500 hover:bg-red-950">
+                        <span class="flex items-start justify-between gap-3">
+                            <span class="text-sm font-extrabold text-white"><?= e($promotion['name']) ?></span>
+                            <i class="fa-solid fa-arrow-right mt-0.5 text-xs text-red-300"></i>
+                        </span>
+                        <span class="mt-2 block text-xs font-bold text-emerald-300"><?= e(getPromotionOfferSummary($promotion, $currency)) ?></span>
+                        <span class="mt-2 block text-[11px] leading-relaxed text-stone-400"><?php if (in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y'], true)): ?>Choose this offer, add enough of one selected buy product, and add its selected free reward product to the order.<?php elseif ($promotion['promotion_type'] === 'combo'): ?>Choose this offer to view its products and add the required items to the order.<?php else: ?>Choose this offer to apply its fixed discount when the order qualifies.<?php endif; ?></span>
+                    </button>
+                <?php endforeach; ?>
+                <?php if (!$posPromotions): ?>
+                    <div class="rounded-2xl border border-stone-800 bg-stone-900 p-5 text-sm text-stone-300 sm:col-span-2 xl:col-span-3">
+                        <i class="fa-solid fa-circle-info mr-2 text-amber-400"></i>No active promotions are available right now.
+                    </div>
+                <?php endif; ?>
+            </div>
             <div id="pos-products-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3.5 sm:gap-4">
                 <?php foreach ($products as $prod): ?>
                     <?php
@@ -115,7 +144,7 @@ require_once __DIR__ . '/includes/header.php';
                     }
                     ?>
                     <script type="application/json" id="product-raw-<?= $prod['id'] ?>"><?= json_encode($prod) ?></script>
-                    <div onclick="PosApp.selectProduct(<?= $prod['id'] ?>)" data-category="<?= $prod['category_id'] ?>" data-name="<?= e($prod['name']) ?>" data-code="<?= e($prod['code']) ?>" class="pos-product-card bg-stone-900 border border-stone-800 rounded-2xl p-3 flex flex-col justify-between cursor-pointer hover:border-red-600 shadow-md group">
+                    <div onclick="PosApp.selectProduct(<?= $prod['id'] ?>)" data-product-id="<?= (int)$prod['id'] ?>" data-category="<?= $prod['category_id'] ?>" data-name="<?= e($prod['name']) ?>" data-code="<?= e($prod['code']) ?>" class="pos-product-card bg-stone-900 border border-stone-800 rounded-2xl p-3 flex flex-col justify-between cursor-pointer hover:border-red-600 shadow-md group">
                         <div>
                             <div class="flex items-center justify-between mb-2">
                                 <span class="text-[10px] font-bold uppercase tracking-wider text-red-400 bg-red-950/70 border border-red-900 px-2 py-0.5 rounded-md truncate max-w-[80%]"><?= e($prod['category_name']) ?></span>
@@ -334,36 +363,55 @@ require_once __DIR__ . '/includes/header.php';
     </div>
 </div>
 
-<!-- MODAL: DISCOUNT -->
+<!-- MODAL: DISCOUNT / PROMOTIONS -->
 <div id="discount-modal" class="modal-overlay fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
-    <div class="bg-stone-900 rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-stone-800">
+    <div class="bg-stone-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-stone-800 max-h-[90vh] flex flex-col">
         <div class="flex items-center justify-between pb-3 border-b border-stone-800">
-            <h3 class="font-extrabold text-white text-base">Apply Order Discount</h3>
+            <h3 class="font-extrabold text-white text-base">Promotions &amp; Discount</h3>
             <button onclick="closeModal('discount-modal')" class="text-stone-400 hover:text-white p-1"><i class="fa-solid fa-xmark"></i></button>
         </div>
-        <div class="py-4 space-y-3">
+        <div class="py-4 space-y-4 flex-1 overflow-y-auto">
+            <?php if ($activePromotions): ?>
             <div>
-                <label class="block text-xs font-bold text-stone-300 mb-1">Standalone Promotion</label>
-                <select id="promotion_select" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
-                    <option value="">No promotion</option>
+                <label class="block text-xs font-bold text-stone-300 mb-2">
+                    <i class="fa-solid fa-tags text-red-400 mr-1"></i>Select Promotions
+                    <span class="ml-1 text-stone-500 font-normal">(choose one or more)</span>
+                </label>
+                <div class="space-y-2 max-h-52 overflow-y-auto pr-1" id="promotion-checkboxes">
                     <?php foreach ($activePromotions as $promotion): ?>
-                        <option value="<?= (int)$promotion['id'] ?>"><?= e($promotion['name']) ?> (<?= e($promotion['discount_type'] === 'fixed' ? $currency . ' ' . number_format($promotion['discount_value'], 2) : number_format($promotion['discount_value'], 2) . '%') ?>)</option>
+                    <label class="flex items-start gap-3 p-2.5 rounded-xl border border-stone-700 bg-stone-800 hover:border-red-600 cursor-pointer transition has-[:checked]:border-red-500 has-[:checked]:bg-red-950/30">
+                        <input type="checkbox"
+                            name="promotion_ids[]"
+                            value="<?= (int)$promotion['id'] ?>"
+                            data-promotion-type="<?= e($promotion['promotion_type']) ?>"
+                            onchange="PosApp.togglePromotion(<?= (int)$promotion['id'] ?>)"
+                            class="mt-0.5 h-4 w-4 shrink-0 accent-red-500 promotion-checkbox">
+                        <span class="flex-1 min-w-0">
+                            <span class="block font-bold text-xs text-white"><?= e($promotion['name']) ?></span>
+                            <span class="block text-[10px] text-emerald-400 mt-0.5"><?= e(getPromotionOfferSummary($promotion, $currency)) ?></span>
+                            <span class="block text-[10px] text-stone-500 mt-0.5"><?= e(getPromotionTypeLabel($promotion['promotion_type'])) ?></span>
+                        </span>
+                    </label>
                     <?php endforeach; ?>
-                </select>
+                </div>
+                <div id="promotion-conflict-msg" class="hidden mt-2 text-[11px] text-amber-300 bg-amber-950/40 border border-amber-900 rounded-lg px-3 py-2">
+                    <i class="fa-solid fa-triangle-exclamation mr-1"></i><span></span>
+                </div>
             </div>
+            <?php endif; ?>
             <div>
-                <label class="block text-xs font-bold text-stone-300 mb-1">Discount Mode</label>
+                <label class="block text-xs font-bold text-stone-300 mb-1">Additional Discount Mode</label>
                 <select id="discount_type_select" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
                     <option value="percentage">Percentage (%)</option>
                     <option value="fixed">Fixed Amount (<?= $currency ?>)</option>
                 </select>
             </div>
             <div>
-                <label class="block text-xs font-bold text-stone-300 mb-1">Discount Value</label>
+                <label class="block text-xs font-bold text-stone-300 mb-1">Additional Discount Value</label>
                 <input type="number" step="0.01" min="0" max="99.99" id="discount_val_input" value="0" class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-base font-bold text-white">
             </div>
         </div>
-        <div class="flex gap-2">
+        <div class="flex gap-2 pt-3 border-t border-stone-800">
             <button type="button" onclick="closeModal('discount-modal')" class="flex-1 py-2.5 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold rounded-xl text-xs">Cancel</button>
             <button type="button" onclick="applyDiscountSettings()" class="flex-1 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs shadow-md">Apply</button>
         </div>
@@ -453,12 +501,32 @@ require_once __DIR__ . '/includes/header.php';
     <?php if ($preselectedTableId): ?>
       PosApp.selectTable(<?= $preselectedTableId ?>, "<?= addslashes($preselectedTableName) ?>");
     <?php endif; ?>
+
+    // Sync promotion checkboxes when discount modal is opened
+    const discountModalEl = document.getElementById('discount-modal');
+    if (discountModalEl) {
+      const observer = new MutationObserver(() => {
+        if (!discountModalEl.classList.contains('hidden')) {
+          const ids = PosApp.state.promotionIds || [];
+          document.querySelectorAll('.promotion-checkbox').forEach(cb => {
+            cb.checked = ids.includes(String(cb.value));
+          });
+          const discTypeEl = document.getElementById('discount_type_select');
+          if (discTypeEl) discTypeEl.value = PosApp.state.discountType || 'percentage';
+          const discValEl = document.getElementById('discount_val_input');
+          if (discValEl) discValEl.value = PosApp.state.discountValue || 0;
+        }
+      });
+      observer.observe(discountModalEl, { attributes: true, attributeFilter: ['class'] });
+    }
   });
 
   function applyDiscountSettings() {
     const calc = PosApp.getCalculations();
     const discountType = document.getElementById('discount_type_select').value;
     const discountValue = parseFloat(document.getElementById('discount_val_input').value) || 0;
+    const selectedPromotionIds = PosApp.state.promotionIds || [];
+
     if (discountValue > 0 && calc.eligibleSubtotal <= 0) {
       Toast.error('Discount cannot make the bill amount zero');
       return;
@@ -475,13 +543,22 @@ require_once __DIR__ . '/includes/header.php';
         return;
       }
     }
-
-    PosApp.state.promotionId = document.getElementById('promotion_select').value;
-    PosApp.state.discountType = document.getElementById('discount_type_select').value;
-    PosApp.state.discountValue = parseFloat(document.getElementById('discount_val_input').value) || 0;
+    if (selectedPromotionIds.length > 0 && discountValue > 0) {
+      Toast.error('A promotion cannot be combined with a separate order discount.');
+      return;
+    }
+    PosApp.state.discountType = discountType;
+    PosApp.state.discountValue = discountValue;
     PosApp.renderCart();
     closeModal('discount-modal');
-    Toast.success('Discount applied');
+    const count = selectedPromotionIds.length;
+    if (count > 0) {
+      Toast.success(count === 1 ? 'Promotion applied' : `${count} promotions applied`);
+    } else if (discountValue > 0) {
+      Toast.success('Discount applied');
+    } else {
+      Toast.info('Promotions cleared');
+    }
   }
 
   function switchCustomerTab(tab) {

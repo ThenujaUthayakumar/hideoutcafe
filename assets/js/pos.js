@@ -12,7 +12,8 @@ const PosApp = {
     customer: null,
     discountType: 'percentage',
     discountValue: 0,
-    promotionId: '',
+    promotionId: '',      // kept for backward-compat (single, used by setPromotion)
+    promotionIds: [],     // multi-select: array of promotion id strings
     currencySymbol: 'Rs.',
     activeCategoryId: 'all',
     searchQuery: '',
@@ -79,27 +80,158 @@ const PosApp = {
   setCategory(catId) {
     this.state.activeCategoryId = catId;
     document.querySelectorAll('.cat-pill').forEach(btn => {
-      if (btn.dataset.category == catId) {
+      if (btn.dataset.category === String(catId)) {
         btn.classList.add('active');
       } else {
         btn.classList.remove('active');
       }
     });
+    const hint = document.getElementById('pos-promotion-hint');
+    const allPromotions = window.POS_ORDER_PROMOTIONS || [];
+    const selectedIds = this.state.promotionIds || (this.state.promotionId ? [this.state.promotionId] : []);
+    const activePromotions = allPromotions.filter(item => selectedIds.includes(String(item.id)));
+    if (hint && activePromotions.length > 0) {
+      const names = activePromotions.map(p => p.name).join(', ');
+      hint.textContent = `Active offer(s): ${names}. They will apply automatically when the required products are in the cart.`;
+      hint.classList.remove('hidden');
+    } else if (hint) {
+      hint.classList.add('hidden');
+    }
     this.filterProducts();
+    this.renderCart();
+  },
+
+  setPromotion(promotionId) {
+    this.selectPromotion(promotionId, true);
+  },
+
+  // Toggle a promotion in/out of the multi-select list (called from checkbox in discount modal)
+  togglePromotion(promotionId) {
+    const id = String(promotionId);
+    const idx = this.state.promotionIds.indexOf(id);
+    if (idx === -1) {
+      this.state.promotionIds.push(id);
+    } else {
+      this.state.promotionIds.splice(idx, 1);
+    }
+    // Keep backward-compat single field (last selected, or empty)
+    this.state.promotionId = this.state.promotionIds.length > 0
+      ? this.state.promotionIds[this.state.promotionIds.length - 1]
+      : '';
+
+    // Show conflict warning if multiple product-type promotions are selected
+    this._updatePromotionConflictMsg();
+
+    // If a product-based promotion is chosen, switch view to show its products
+    const productTypes = ['bogo', 'buy_x_get_y', 'combo'];
+    const all = window.POS_ORDER_PROMOTIONS || [];
+    const selectedProductPromo = all.find(p => this.state.promotionIds.includes(String(p.id)) && productTypes.includes(p.promotion_type));
+    if (selectedProductPromo) {
+      this.state.activeCategoryId = `promotion-products:${selectedProductPromo.id}`;
+    }
+    this.renderCart();
+  },
+
+  _updatePromotionConflictMsg() {
+    const msgBox = document.getElementById('promotion-conflict-msg');
+    if (!msgBox) return;
+    const all = window.POS_ORDER_PROMOTIONS || [];
+    const productTypes = ['bogo', 'buy_x_get_y', 'combo'];
+    const selectedProductTypes = this.state.promotionIds.filter(id => {
+      const p = all.find(pr => String(pr.id) === id);
+      return p && productTypes.includes(p.promotion_type);
+    });
+    if (selectedProductTypes.length > 1) {
+      msgBox.classList.remove('hidden');
+      msgBox.querySelector('span').textContent = 'Multiple product-based promotions selected. Each will be calculated independently.';
+    } else {
+      msgBox.classList.add('hidden');
+    }
+  },
+
+  selectPromotion(promotionId, showProducts = true) {
+    const promotion = (window.POS_ORDER_PROMOTIONS || []).find(item => String(item.id) === String(promotionId));
+    this.state.promotionId = promotion ? String(promotion.id) : '';
+    // Sync to multi array (single-promo path keeps backward compat)
+    if (this.state.promotionId) {
+      if (!this.state.promotionIds.includes(this.state.promotionId)) {
+        this.state.promotionIds = [this.state.promotionId];
+      }
+    } else {
+      this.state.promotionIds = [];
+    }
+    const select = document.getElementById('promotion_select');
+    if (select) select.value = this.state.promotionId;
+
+    if (promotion) {
+      this.state.discountValue = 0;
+      const discountInput = document.getElementById('discount_val_input');
+      if (discountInput) discountInput.value = '0';
+    }
+
+    if (promotion && ['bogo', 'buy_x_get_y', 'combo'].includes(promotion.promotion_type)) {
+      if (showProducts) {
+        this.state.activeCategoryId = `promotion-products:${promotion.id}`;
+        document.querySelectorAll('.cat-pill').forEach(button => {
+          button.classList.toggle('active', button.dataset.category === 'promotions');
+        });
+        const hint = document.getElementById('pos-promotion-hint');
+        if (hint) {
+          const instructions = promotion.promotion_type === 'combo'
+            ? 'Add the required quantity from each product group. The bundle price will be applied automatically.'
+            : 'Add enough of one selected buy product, plus the selected free reward item(s). Different buy products do not combine; the reward is marked free automatically.';
+          hint.textContent = `${promotion.name}: ${instructions}`;
+          hint.classList.remove('hidden');
+        }
+      }
+    } else if (showProducts && promotion) {
+      this.setCategory('all');
+      return;
+    } else if (showProducts && String(this.state.activeCategoryId).startsWith('promotion-products:')) {
+      this.state.activeCategoryId = 'all';
+      this.setCategory('all');
+      return;
+    }
+
+    this.filterProducts();
+    this.renderCart();
   },
 
   filterProducts() {
     const query = this.state.searchQuery.toLowerCase().trim();
     const cat = this.state.activeCategoryId;
     const cards = document.querySelectorAll('.pos-product-card');
+    const showPromotionList = cat === 'promotions';
+    const promotionGrid = document.getElementById('pos-promotions-grid');
+    const productGrid = document.getElementById('pos-products-grid');
+    if (promotionGrid) promotionGrid.classList.toggle('hidden', !showPromotionList);
+    if (productGrid) productGrid.classList.toggle('hidden', showPromotionList);
+    const promotion = String(cat).startsWith('promotion-products:')
+      ? (window.POS_ORDER_PROMOTIONS || []).find(item => String(item.id) === String(cat).slice('promotion-products:'.length))
+      : null;
+    const promotionProductIds = [];
+    if (promotion) {
+      const productGroups = ['bogo', 'buy_x_get_y'].includes(promotion.promotion_type)
+        ? [promotion.analysis_product_ids, promotion.analysis_reward_product_ids]
+        : [promotion.analysis_product_ids, promotion.second_product_ids];
+      productGroups.forEach(value => {
+        String(value || '').split(',').forEach(id => {
+          const productId = Number(id.trim());
+          if (productId) promotionProductIds.push(productId);
+        });
+      });
+    }
 
     let visibleCount = 0;
     cards.forEach(card => {
       const cardCat = card.dataset.category;
+      const productId = Number(card.dataset.productId);
       const cardName = (card.dataset.name || '').toLowerCase();
       const cardCode = (card.dataset.code || '').toLowerCase();
 
-      const matchesCat = (cat === 'all' || cardCat == cat);
+      const matchesCat = cat === 'all' || (promotion
+        ? promotionProductIds.includes(productId)
+        : !showPromotionList && cardCat == cat);
       const matchesQuery = (query === '' || cardName.includes(query) || cardCode.includes(query));
 
       if (matchesCat && matchesQuery) {
@@ -112,7 +244,7 @@ const PosApp = {
 
     const emptyState = document.getElementById('pos-empty-products');
     if (emptyState) {
-      emptyState.classList.toggle('hidden', visibleCount > 0);
+      emptyState.classList.toggle('hidden', visibleCount > 0 || showPromotionList);
     }
   },
 
@@ -330,10 +462,22 @@ const PosApp = {
     this.state.cart = [];
     this.state.discountValue = 0;
     this.state.promotionId = '';
+    this.state.promotionIds = [];
+    this.state.activeCategoryId = 'all';
+    const promotionSelect = document.getElementById('promotion_select');
+    if (promotionSelect) promotionSelect.value = '';
+    // Uncheck all promotion checkboxes
+    document.querySelectorAll('.promotion-checkbox').forEach(cb => { cb.checked = false; });
+    const promotionHint = document.getElementById('pos-promotion-hint');
+    if (promotionHint) promotionHint.classList.add('hidden');
+    document.querySelectorAll('.cat-pill').forEach(button => {
+      button.classList.toggle('active', button.dataset.category === 'all');
+    });
     this.state.tableId = null;
     this.state.tableName = 'No Table';
     this.state.customer = null;
     this.updateCustomerDisplay();
+    this.filterProducts();
     this.renderCart();
   },
 
@@ -370,6 +514,7 @@ const PosApp = {
   selectCustomer(customer) {
     this.state.customer = customer;
     this.updateCustomerDisplay();
+    this.renderCart();
     closeModal('customer-search-modal');
     Toast.success(`Customer set: ${customer.name}`);
   },
@@ -456,6 +601,7 @@ const PosApp = {
     let eligibleSubtotal = 0;
     let minimumEligibleLine = 0;
     const now = Date.now();
+    const promotionLines = [];
 
     this.state.cart.forEach(item => {
       let itemUnit = parseFloat(item.unitPrice) || 0;
@@ -472,17 +618,25 @@ const PosApp = {
       const start = item.discountStart ? new Date(item.discountStart.replace(' ', 'T')).getTime() : null;
       const end = item.discountEnd ? new Date(item.discountEnd.replace(' ', 'T')).getTime() : null;
       const active = (!start || now >= start) && (!end || now <= end);
+      let lineDiscount = 0;
       if (active && item.discountValue > 0) {
         const discount = item.discountType === 'fixed'
           ? item.discountValue * item.quantity
           : (lineSubtotal * item.discountValue) / 100;
-        productDiscount += Math.min(lineSubtotal, discount);
+        lineDiscount = Math.min(lineSubtotal, discount);
+        productDiscount += lineDiscount;
       } else {
         eligibleSubtotal += lineSubtotal;
         minimumEligibleLine = minimumEligibleLine === 0
-          ? lineSubtotal
-          : Math.min(minimumEligibleLine, lineSubtotal);
+          ? lineSubtotal / item.quantity
+          : Math.min(minimumEligibleLine, lineSubtotal / item.quantity);
       }
+      promotionLines.push({
+        product_id: Number(item.productId),
+        quantity: Number(item.quantity),
+        subtotal: lineSubtotal,
+        promotion_discount: lineDiscount
+      });
     });
 
     const afterProductDiscount = Math.max(0, subtotal - productDiscount);
@@ -495,65 +649,111 @@ const PosApp = {
     }
 
     orderDiscount = Math.min(eligibleSubtotal, orderDiscount);
-    let ruleDiscount = 0;
 
-    (window.POS_PROMOTIONS || []).forEach(promotion => {
-      const type = promotion.promotion_type;
-      if (['minimum_spend', 'loyalty', 'first_order'].includes(type)) {
-        const qualifies = type === 'minimum_spend'
-          ? subtotal >= Number(promotion.minimum_spend || 0)
-          : type === 'loyalty'
-            ? this.state.customer && Number(this.state.customer.points || 0) >= Number(promotion.minimum_points || 0)
-            : this.state.customer && this.state.customer.isFirstOrder;
-        if (qualifies) {
-          const value = promotion.discount_type === 'percentage' ? eligibleSubtotal * Number(promotion.discount_value) / 100 : Number(promotion.discount_value);
-          ruleDiscount = Math.max(ruleDiscount, Math.min(eligibleSubtotal, value));
-        }
-      }
-      if (['bogo', 'buy_x_get_y'].includes(type) && (promotion.product_id || promotion.product_ids)) {
-        const triggerIds = String(promotion.product_ids || promotion.product_id).split(',').map(Number).filter(Boolean);
-        const trigger = this.state.cart.find(item => triggerIds.includes(Number(item.productId)));
-        if (trigger) {
-          const groups = Math.floor(trigger.quantity / (Number(promotion.buy_quantity || 1) + Number(promotion.get_quantity || 1)));
-          let freeQuantity = groups * Number(promotion.get_quantity || 1);
-          const rewardIds = String(promotion.reward_product_ids || promotion.reward_product_id || trigger.productId).split(',').map(Number).filter(Boolean);
-          rewardIds.forEach(rewardId => {
-            const reward = this.state.cart.find(item => Number(item.productId) === rewardId);
-            if (reward && freeQuantity > 0) {
-              const freeCount = Math.min(reward.quantity, freeQuantity);
-              ruleDiscount += freeCount * (Number(reward.unitPrice) || 0);
-              freeQuantity -= freeCount;
+    // --- Multi-promotion support ---
+    const allPromotions = window.POS_ORDER_PROMOTIONS || [];
+    const selectedIds = this.state.promotionIds && this.state.promotionIds.length > 0
+      ? this.state.promotionIds
+      : (this.state.promotionId ? [this.state.promotionId] : []);
+    const selectedPromotions = allPromotions.filter(p => selectedIds.includes(String(p.id)));
+
+    let promotionOfferDiscount = 0;
+    // Per-promotion discount details for display
+    const promotionDetails = [];
+
+    if (selectedPromotions.length > 0) {
+      const readIds = value => String(value || '').split(',').map(Number).filter(Boolean);
+      const countFor = ids => promotionLines.reduce((count, line) => count + (ids.includes(line.product_id) ? line.quantity : 0), 0);
+      const unitPricesFor = ids => {
+        const prices = [];
+        promotionLines.forEach(line => {
+          if (!ids.includes(line.product_id)) return;
+          const quantity = Math.max(0, line.quantity);
+          const unitPrice = Math.max(0, line.subtotal - line.promotion_discount) / (quantity || 1);
+          for (let i = 0; i < quantity; i++) prices.push(unitPrice);
+        });
+        return prices.sort((a, b) => b - a);
+      };
+
+      selectedPromotions.forEach(selectedPromotion => {
+        let promoDiscount = 0;
+        let freeProductsDesc = [];
+
+        if (['bogo', 'buy_x_get_y', 'combo'].includes(selectedPromotion.promotion_type)) {
+          const buyIds = readIds(selectedPromotion.analysis_product_ids);
+          const secondIds = readIds(selectedPromotion.second_product_ids);
+          const buyQuantity = Math.max(1, Number(selectedPromotion.analysis_buy_quantity || selectedPromotion.buy_quantity || 1));
+          const getQuantity = Math.max(1, Number(selectedPromotion.analysis_get_quantity || selectedPromotion.get_quantity || 1));
+          const secondBuyQuantity = Math.max(1, Number(selectedPromotion.second_buy_quantity || 1));
+
+          const groupsOverlap = buyIds.some(id => secondIds.includes(id));
+          if (selectedPromotion.promotion_type === 'combo' && secondIds.length && !groupsOverlap) {
+            let groups = buyIds.length ? Math.floor(countFor(buyIds) / buyQuantity) : 0;
+            groups = Math.min(groups, Math.floor(countFor(secondIds) / secondBuyQuantity));
+            const firstPrices = unitPricesFor(buyIds);
+            const secondPrices = unitPricesFor(secondIds);
+            const firstNeeded = buyQuantity * groups;
+            const secondNeeded = secondBuyQuantity * groups;
+            if (firstPrices.length >= firstNeeded && secondPrices.length >= secondNeeded) {
+              const bundleSubtotal = firstPrices.slice(0, firstNeeded).reduce((sum, price) => sum + price, 0)
+                + secondPrices.slice(0, secondNeeded).reduce((sum, price) => sum + price, 0);
+              promoDiscount = Math.max(0, bundleSubtotal - Number(selectedPromotion.discount_value || 0) * groups);
             }
+          } else if (['bogo', 'buy_x_get_y'].includes(selectedPromotion.promotion_type)) {
+            const groups = buyIds.reduce(
+              (total, productId) => total + Math.floor(countFor([productId]) / buyQuantity),
+              0
+            );
+            const freeQuantity = groups * getQuantity;
+            const rewardIds = readIds(selectedPromotion.analysis_reward_product_ids);
+            const rewardPrices = unitPricesFor(rewardIds);
+            const rewardsOverlap = buyIds.some(productId => rewardIds.includes(productId));
+            if (freeQuantity > 0 && !rewardsOverlap && rewardPrices.length >= freeQuantity) {
+              promoDiscount = rewardPrices.slice(0, freeQuantity).reduce((sum, price) => sum + price, 0);
+              // Build free product description for cart display
+              freeProductsDesc.push(`${freeQuantity} free item(s) via "${selectedPromotion.name}"`);
+            }
+          }
+          orderDiscount = 0;
+        } else {
+          const type = selectedPromotion.promotion_type;
+          const qualifies = type === 'minimum_spend'
+            ? subtotal >= Number(selectedPromotion.minimum_spend || 0)
+            : type === 'loyalty'
+              ? this.state.customer && Number(this.state.customer.points || this.state.customer.loyalty_points || 0) >= Number(selectedPromotion.minimum_points || 0)
+              : type === 'first_order'
+                ? this.state.customer && this.state.customer.isFirstOrder
+                : true;
+          if (qualifies) {
+            const selectedDiscount = selectedPromotion.discount_type === 'percentage'
+              ? eligibleSubtotal * Number(selectedPromotion.discount_value || 0) / 100
+              : Number(selectedPromotion.discount_value || 0);
+            promoDiscount = Math.min(
+              Math.max(0, eligibleSubtotal - minimumEligibleLine),
+              Math.max(0, selectedDiscount)
+            );
+            orderDiscount = 0;
+          }
+        }
+
+        if (promoDiscount > 0) {
+          promotionOfferDiscount += promoDiscount;
+          promotionDetails.push({
+            id: selectedPromotion.id,
+            name: selectedPromotion.name,
+            type: selectedPromotion.promotion_type,
+            discount: promoDiscount,
+            freeProducts: freeProductsDesc
           });
         }
-      }
-      if (type === 'combo' && promotion.combo_product_ids) {
-        const ids = String(promotion.combo_product_ids).split(',').map(Number).filter(Boolean);
-        if (ids.length && ids.every(id => this.state.cart.some(item => Number(item.productId) === id))) {
-          const comboGross = ids.reduce((sum, id) => {
-            const item = this.state.cart.find(line => Number(line.productId) === id);
-            return sum + (Number(item.unitPrice) || 0);
-          }, 0);
-          ruleDiscount += Math.max(0, comboGross - Number(promotion.discount_value || 0));
-        }
-      }
-    });
-
-    const selectedPromotion = (window.POS_ORDER_PROMOTIONS || []).find(promotion => String(promotion.id) === String(this.state.promotionId));
-    if (selectedPromotion) {
-      const qualifies = selectedPromotion.promotion_type !== 'minimum_spend' || subtotal >= Number(selectedPromotion.minimum_spend || 0);
-      if (qualifies) {
-        const selectedDiscount = selectedPromotion.discount_type === 'percentage'
-          ? eligibleSubtotal * Number(selectedPromotion.discount_value || 0) / 100
-          : Number(selectedPromotion.discount_value || 0);
-        orderDiscount = Math.min(eligibleSubtotal, Math.max(0, selectedDiscount));
-      }
+      });
     }
 
-    orderDiscount = Math.max(orderDiscount, Math.min(eligibleSubtotal, ruleDiscount));
-    const discount = productDiscount + orderDiscount;
+    const maxPromotionOfferDiscount = Math.max(0, subtotal - productDiscount - orderDiscount - minimumEligibleLine);
+    promotionOfferDiscount = Math.min(promotionOfferDiscount, maxPromotionOfferDiscount);
+    const discount = productDiscount + orderDiscount + promotionOfferDiscount;
 
-    const netSubtotal = Math.max(0, afterProductDiscount - orderDiscount);
+    const netSubtotal = Math.max(0, afterProductDiscount - orderDiscount - promotionOfferDiscount);
     const taxAmount = netSubtotal * (this.state.taxRate || 0) / 100;
     const serviceCharge = netSubtotal * (this.state.serviceChargeRate || 0) / 100;
     const grandTotal = netSubtotal + taxAmount + serviceCharge;
@@ -561,13 +761,16 @@ const PosApp = {
     return {
       subtotal,
       productDiscount,
+      promotionOfferDiscount,
       orderDiscount,
       discount,
       taxAmount,
       serviceCharge,
       grandTotal,
       eligibleSubtotal,
-      minimumEligibleLine
+      minimumEligibleLine,
+      promotionDetails,
+      selectedPromotions
     };
   },
 
@@ -649,6 +852,34 @@ const PosApp = {
     if (totalDiscountElement) totalDiscountElement.textContent = `-${this.state.currencySymbol} ${calc.discount.toFixed(2)}`;
     document.getElementById('pos-grand-total').textContent = `${this.state.currencySymbol} ${calc.grandTotal.toFixed(2)}`;
 
+    // Show per-promotion breakdown below cart
+    let promoSummaryHtml = '';
+    if (calc.promotionDetails && calc.promotionDetails.length > 0) {
+      promoSummaryHtml = calc.promotionDetails.map(pd => {
+        let badge = '';
+        if (['bogo', 'buy_x_get_y'].includes(pd.type)) {
+          badge = `<span class="ml-1 text-[9px] font-bold bg-emerald-800 text-emerald-200 px-1.5 py-0.5 rounded">FREE ITEM</span>`;
+        }
+        const freeDesc = pd.freeProducts.length > 0 ? `<span class="block text-[10px] text-emerald-400">${pd.freeProducts.join(', ')}</span>` : '';
+        return `<div class="flex items-start justify-between text-[11px] text-emerald-300 font-semibold">
+          <span>${this.escapeHtml(pd.name)}${badge}${freeDesc}</span>
+          <span class="ml-2 whitespace-nowrap text-rose-400">-${this.state.currencySymbol} ${pd.discount.toFixed(2)}</span>
+        </div>`;
+      }).join('');
+      promoSummaryHtml = `<div class="mx-2 mb-1 p-2 rounded-xl border border-emerald-900/50 bg-emerald-950/20 space-y-1">${promoSummaryHtml}</div>`;
+    }
+    const existingPromoSummary = document.getElementById('pos-promo-summary');
+    if (existingPromoSummary) existingPromoSummary.remove();
+    if (promoSummaryHtml) {
+      const cartContainer = document.getElementById('pos-cart-items');
+      if (cartContainer && this.state.cart.length > 0) {
+        const promoDiv = document.createElement('div');
+        promoDiv.id = 'pos-promo-summary';
+        promoDiv.innerHTML = promoSummaryHtml;
+        cartContainer.parentNode.insertBefore(promoDiv, cartContainer.nextSibling);
+      }
+    }
+
     const payBtnTotal = document.getElementById('pos-pay-btn-amount');
     if (payBtnTotal) payBtnTotal.textContent = `${this.state.currencySymbol} ${calc.grandTotal.toFixed(2)}`;
   },
@@ -678,7 +909,11 @@ const PosApp = {
       discount_value: this.state.discountValue,
       discount_amount: calc.discount,
       promotion_id: this.state.promotionId,
+      promotion_ids: this.state.promotionIds && this.state.promotionIds.length > 0
+        ? this.state.promotionIds
+        : (this.state.promotionId ? [this.state.promotionId] : []),
       promotion_discount: calc.productDiscount,
+      promotion_details: calc.promotionDetails || [],
       normal_discount: calc.orderDiscount,
       subtotal: calc.subtotal,
       tax_amount: calc.taxAmount,

@@ -115,7 +115,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
     }
 }
 
-$items = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id' => $orderId]);
+$items = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id ORDER BY id ASC", [':id' => $orderId]);
+$billPromotion = null;
+if (!empty($order['promotion_id'])) {
+    ensurePromotionsSchema();
+    $billPromotion = db()->fetchOne("SELECT * FROM promotions WHERE id = :id", [':id' => (int)$order['promotion_id']]);
+}
+$billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -203,7 +209,28 @@ $items = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id'
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-stone-100">
-                    <?php foreach ($items as $it): ?>
+                    <?php if ($billPresentation['combo']): ?>
+                    <tr>
+                        <td class="p-3.5">
+                            <span class="font-bold text-stone-900 text-sm"><?= e($billPresentation['combo']['name']) ?></span>
+                            <div class="mt-1 text-[11px] text-stone-500">
+                                <?php foreach ($billPresentation['combo']['contents'] as $name => $quantity): ?>
+                                    <div><?= e($name) ?> × <?= (int)$quantity ?></div>
+                                <?php endforeach; ?>
+                            </div>
+                        </td>
+                        <td class="p-3.5 text-center font-bold text-stone-800"><?= (int)$billPresentation['combo']['quantity'] ?></td>
+                        <td class="p-3.5 text-right font-medium text-stone-500">-</td>
+                        <td class="p-3.5 text-right font-black text-stone-900"><?= $currency ?> <?= number_format((float)$billPresentation['combo']['total'], 2) ?></td>
+                    </tr>
+                    <?php endif; ?>
+                    <?php foreach ($billPresentation['items'] as $presentationItem): ?>
+                    <?php
+                    $it = $presentationItem['item'];
+                    $paidQuantity = (int)$presentationItem['quantity'];
+                    $paidSubtotal = (float)$presentationItem['subtotal'];
+                    ?>
+                    <?php if ($paidQuantity > 0): ?>
                     <tr>
                         <td class="p-3.5">
                             <span class="font-bold text-stone-900 text-sm"><?= e($it['product_name']) ?></span>
@@ -223,14 +250,32 @@ $items = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id'
                             }
                             ?>
                         </td>
-                        <td class="p-3.5 text-center font-bold text-stone-800"><?= (int)$it['quantity'] ?></td>
-                        <td class="p-3.5 text-right font-medium text-stone-700"><?= $currency ?> <?= number_format($it['unit_price'], 2) ?></td>
-                        <td class="p-3.5 text-right font-black text-stone-900"><?= $currency ?> <?= number_format($it['subtotal'], 2) ?></td>
+                        <td class="p-3.5 text-center font-bold text-stone-800"><?= $paidQuantity ?></td>
+                        <td class="p-3.5 text-right font-medium text-stone-700"><?= $currency ?> <?= number_format($paidSubtotal / $paidQuantity, 2) ?></td>
+                        <td class="p-3.5 text-right font-black text-stone-900"><?= $currency ?> <?= number_format($paidSubtotal, 2) ?></td>
                     </tr>
+                    <?php endif; ?>
                     <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
+
+        <?php
+        $promotionFreeItems = array_values(array_filter($items, static function ($item) {
+            return (int)($item['promotion_free_quantity'] ?? 0) > 0;
+        }));
+        ?>
+        <?php if ($promotionFreeItems): ?>
+        <div class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs">
+            <h4 class="mb-2 font-black uppercase tracking-wider text-emerald-800">Promotions</h4>
+            <?php foreach ($promotionFreeItems as $item): ?>
+            <div class="flex justify-between gap-3 text-emerald-900">
+                <span><?= e($item['product_name']) ?> × <?= (int)$item['promotion_free_quantity'] ?></span>
+                <span class="font-black">FREE</span>
+            </div>
+            <?php endforeach; ?>
+        </div>
+        <?php endif; ?>
 
         <!-- Totals & Notes -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-6 border-t border-stone-200 text-xs">
@@ -247,9 +292,9 @@ $items = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id'
             <div class="space-y-2 bg-stone-50 p-4 rounded-2xl border border-stone-100">
                 <div class="flex justify-between text-stone-600">
                     <span>Subtotal:</span>
-                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format($order['subtotal'], 2) ?></span>
+                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format((float)$billPresentation['subtotal'], 2) ?></span>
                 </div>
-                <?php $discountAmount = (float)($order['discount_amount'] ?? 0); ?>
+                <?php $discountAmount = (float)$billPresentation['normal_discount']; ?>
                 <?php if ($discountAmount > 0): ?>
                 <div class="flex justify-between text-rose-700 font-bold">
                     <span>Discount:</span>

@@ -102,11 +102,13 @@ require_once __DIR__ . '/includes/sidebar.php';
 
                         <div class="p-4 flex-1 overflow-y-auto space-y-3 max-h-64">
                             <?php foreach ($items as $it): ?>
+                            <?php $freeQuantity = min((int)$it['quantity'], max(0, (int)($it['promotion_free_quantity'] ?? 0))); ?>
                             <div class="flex items-start justify-between border-b border-stone-800/80 pb-2.5 last:border-0">
                                 <div class="flex-1 pr-2">
                                     <div class="flex items-center gap-2">
                                         <span class="w-6 h-6 rounded-lg bg-red-600 text-white font-black text-xs flex items-center justify-center flex-shrink-0"><?= (int)$it['quantity'] ?>x</span>
                                         <span class="font-extrabold text-white text-xs"><?= e($it['product_name']) ?></span>
+                                        <?php if ($freeQuantity > 0): ?><span class="rounded bg-emerald-950 px-1.5 py-0.5 text-[9px] font-black text-emerald-300"><?= $freeQuantity ?> FREE</span><?php endif; ?>
                                     </div>
                                     <?php if (!empty($it['variant_name'])): ?>
                                         <span class="block text-[11px] text-stone-400 font-semibold ml-8"><?= e($it['variant_name']) ?></span>

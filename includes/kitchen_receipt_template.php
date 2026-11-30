@@ -45,33 +45,41 @@ if (!isset($settings)) {
         </thead>
         <tbody>
             <?php foreach ($order['items'] as $item): ?>
+            <?php
+            $itemQuantity = max(0, (int)$item['quantity']);
+            $freeQuantity = min($itemQuantity, max(0, (int)($item['promotion_free_quantity'] ?? 0)));
+            $paidQuantity = $itemQuantity - $freeQuantity;
+            $details = [];
+            if (!empty($item['variant_name'])) {
+                $details[] = $item['variant_name'];
+            }
+            $modifiers = !empty($item['modifiers_json']) ? json_decode($item['modifiers_json'], true) : [];
+            foreach (is_array($modifiers) ? $modifiers : [] as $modifier) {
+                if (!empty($modifier['name'])) {
+                    $details[] = $modifier['name'];
+                }
+            }
+            ?>
+            <?php if ($paidQuantity > 0): ?>
             <tr>
                 <td class="py-1 align-top">
-                    <div class="leading-tight">
-                        <?php echo e($item['product_name']); ?>
-                        <?php
-                        $details = [];
-
-                        if (!empty($item['variant_name'])) {
-                            $details[] = $item['variant_name'];
-                        }
-
-                        $modifiers = !empty($item['modifiers_json']) ? json_decode($item['modifiers_json'], true) : [];
-
-                        foreach (is_array($modifiers) ? $modifiers : [] as $modifier) {
-                            if (!empty($modifier['name'])) {
-                                $details[] = $modifier['name'];
-                            }
-                        }
-
-                        if (!empty($details)) {
-                            echo '<span class="text-[11px] text-stone-600">(' . e(implode(' + ', $details)) . ')</span>';
-                        }
-                        ?>
+                    <div class="leading-tight"><?= e($item['product_name']) ?>
+                        <?php if ($details): ?><span class="text-[11px] text-stone-600">(<?= e(implode(' + ', $details)) ?>)</span><?php endif; ?>
                     </div>
                 </td>
-                <td class="py-1 text-center align-top"><?php echo (int)$item['quantity']; ?></td>
+                <td class="py-1 text-center align-top"><?= $paidQuantity ?></td>
             </tr>
+            <?php endif; ?>
+            <?php if ($freeQuantity > 0): ?>
+            <tr>
+                <td class="py-1 align-top">
+                    <div class="leading-tight"><?= e($item['product_name']) ?> <span class="font-bold">(FREE)</span>
+                        <?php if ($details): ?><span class="text-[11px] text-stone-600">(<?= e(implode(' + ', $details)) ?>)</span><?php endif; ?>
+                    </div>
+                </td>
+                <td class="py-1 text-center align-top"><?= $freeQuantity ?></td>
+            </tr>
+            <?php endif; ?>
             <?php endforeach; ?>
         </tbody>
     </table>

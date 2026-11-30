@@ -12,6 +12,7 @@ $products = db()->fetchAll(
     "SELECT p.id, p.name, p.code, p.category_id, p.price, c.name AS category_name
      FROM products p
      LEFT JOIN categories c ON p.category_id = c.id
+     WHERE p.status = 'active'
      ORDER BY p.name"
 );
 $categoryNames = [];
@@ -60,16 +61,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $analysisCategoryIds = $readPostedIds('analysis_category_ids');
                 $analysisProductIds = $readPostedIds('analysis_product_ids');
                 $analysisRewardProductIds = $readPostedIds('analysis_reward_product_ids');
+                $secondProductIds = $readPostedIds('second_product_ids');
                 $analysisBuyInput = $_POST['analysis_buy_quantity'] ?? '1';
                 $analysisGetInput = $_POST['analysis_get_quantity'] ?? '1';
-                if (!is_string($analysisBuyInput) || !is_string($analysisGetInput)) {
-                    throw new Exception('Enter valid analytics quantities between 1 and 999.');
+                $secondBuyInput = $_POST['second_buy_quantity'] ?? '1';
+                if (!is_string($analysisBuyInput) || !is_string($analysisGetInput) || !is_string($secondBuyInput)) {
+                    throw new Exception('Enter valid offer quantities between 1 and 999.');
                 }
                 $analysisBuyQuantity = filter_var($analysisBuyInput, FILTER_VALIDATE_INT);
                 $analysisGetQuantity = filter_var($analysisGetInput, FILTER_VALIDATE_INT);
+                $secondBuyQuantity = filter_var($secondBuyInput, FILTER_VALIDATE_INT);
                 if ($analysisBuyQuantity === false || $analysisBuyQuantity < 1 || $analysisBuyQuantity > 999
-                    || $analysisGetQuantity === false || $analysisGetQuantity < 1 || $analysisGetQuantity > 999) {
-                    throw new Exception('Enter valid analytics quantities between 1 and 999.');
+                    || $analysisGetQuantity === false || $analysisGetQuantity < 1 || $analysisGetQuantity > 999
+                    || $secondBuyQuantity === false || $secondBuyQuantity < 1 || $secondBuyQuantity > 999) {
+                    throw new Exception('Enter valid offer quantities between 1 and 999.');
                 }
                 $availableCategoryIds = array_map('intval', array_column($categories, 'id'));
                 $availableProductIds = array_map('intval', array_column($products, 'id'));
@@ -78,7 +83,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         throw new Exception('Select a valid product category.');
                     }
                 }
-                foreach (array_merge($analysisProductIds, $analysisRewardProductIds) as $productId) {
+                foreach (array_merge($analysisProductIds, $analysisRewardProductIds, $secondProductIds) as $productId) {
                     if (!in_array($productId, $availableProductIds, true)) {
                         throw new Exception('Select a valid product.');
                     }
@@ -90,6 +95,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $value = max(0, (float)($_POST['discount_value'] ?? 0));
                 $buyQuantity = max(1, (int)($_POST['buy_quantity'] ?? 1));
                 $getQuantity = max(1, (int)($_POST['get_quantity'] ?? 1));
+                if (in_array($promotionType, ['bogo', 'buy_x_get_y', 'combo'], true) && !$analysisProductIds) {
+                    throw new Exception('Select at least one product in the first required group.');
+                }
+                if (in_array($promotionType, ['bogo', 'buy_x_get_y'], true) && !$analysisRewardProductIds) {
+                    throw new Exception('Select at least one free reward product.');
+                }
+                if (in_array($promotionType, ['bogo', 'buy_x_get_y'], true)
+                    && array_intersect($analysisProductIds, $analysisRewardProductIds)) {
+                    throw new Exception('Buy products and free reward products must be different.');
+                }
+                if ($promotionType === 'combo' && (!$secondProductIds || $type !== 'fixed' || $value <= 0)) {
+                    throw new Exception('A combo offer needs a second product group and a fixed bundle price.');
+                }
+                if ($promotionType === 'combo' && array_intersect($analysisProductIds, $secondProductIds)) {
+                    throw new Exception('Combo product groups must contain different products.');
+                }
                 $minimumSpend = max(0, (float)($_POST['minimum_spend'] ?? 0));
                 $minimumPoints = max(0, (float)($_POST['minimum_points'] ?? 0));
                 $dayOfWeek = ($_POST['day_of_week'] ?? '') !== '' ? (int)$_POST['day_of_week'] : null;
@@ -111,6 +132,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':analysis_reward_product_ids' => $analysisRewardProductIds ? implode(',', $analysisRewardProductIds) : null,
                     ':analysis_buy_quantity' => $analysisBuyQuantity,
                     ':analysis_get_quantity' => $analysisGetQuantity,
+                    ':second_product_ids' => $secondProductIds ? implode(',', $secondProductIds) : null,
+                    ':second_buy_quantity' => $secondBuyQuantity,
                     ':minimum_spend' => $minimumSpend,
                     ':minimum_points' => $minimumPoints,
                     ':day_of_week' => $dayOfWeek,
@@ -127,6 +150,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             analysis_category_ids=:analysis_category_ids, analysis_product_ids=:analysis_product_ids,
                             analysis_reward_product_ids=:analysis_reward_product_ids,
                             analysis_buy_quantity=:analysis_buy_quantity, analysis_get_quantity=:analysis_get_quantity,
+                            second_product_ids=:second_product_ids, second_buy_quantity=:second_buy_quantity,
                             minimum_spend=:minimum_spend, minimum_points=:minimum_points, day_of_week=:day_of_week,
                             start_at=:start_at, end_at=:end_at, status=:status
                          WHERE id=:id",
@@ -137,12 +161,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         "INSERT INTO promotions (
                             name, promotion_type, discount_type, discount_value, buy_quantity, get_quantity,
                             analysis_category_ids, analysis_product_ids, analysis_reward_product_ids,
-                            analysis_buy_quantity, analysis_get_quantity, minimum_spend, minimum_points, day_of_week,
+                            analysis_buy_quantity, analysis_get_quantity, second_product_ids, second_buy_quantity,
+                            minimum_spend, minimum_points, day_of_week,
                             start_at, end_at, status
                          ) VALUES (
                             :name, :promotion_type, :type, :value, :buy_quantity, :get_quantity,
                             :analysis_category_ids, :analysis_product_ids, :analysis_reward_product_ids,
-                            :analysis_buy_quantity, :analysis_get_quantity, :minimum_spend, :minimum_points, :day_of_week,
+                            :analysis_buy_quantity, :analysis_get_quantity, :second_product_ids, :second_buy_quantity,
+                            :minimum_spend, :minimum_points, :day_of_week,
                             :start_at, :end_at, :status
                          )",
                         $params
@@ -165,17 +191,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $promotions = db()->fetchAll("SELECT * FROM promotions ORDER BY id DESC");
+$promotionUsage = [];
+try {
+    $usageRows = db()->fetchAll(
+        "SELECT promotion_id,
+                COUNT(*) AS usage_count,
+                COALESCE(SUM(GREATEST(0, grand_total - refund_amount)), 0) AS net_revenue,
+                COALESCE(SUM(promotion_discount), 0) AS promotion_discount
+         FROM orders
+         WHERE promotion_id IS NOT NULL
+           AND payment_status IN ('paid', 'partially_refunded')
+           AND order_status <> 'cancelled'
+         GROUP BY promotion_id"
+    );
+    foreach ($usageRows as $row) {
+        $promotionUsage[(int)$row['promotion_id']] = $row;
+    }
+} catch (Exception $e) {
+    $promotionUsage = [];
+}
 $promotionAnalytics = [];
 foreach ($promotions as $promotion) {
     $analysisCategoryIds = $parseStoredIds($promotion['analysis_category_ids'] ?? null);
     $analysisProductIds = $parseStoredIds($promotion['analysis_product_ids'] ?? null);
     $analysisRewardProductIds = $parseStoredIds($promotion['analysis_reward_product_ids'] ?? null);
+    $secondProductIds = $parseStoredIds($promotion['second_product_ids'] ?? null);
     $analysisBuyQuantity = max(1, (int)($promotion['analysis_buy_quantity'] ?? 1));
     $analysisGetQuantity = max(1, (int)($promotion['analysis_get_quantity'] ?? 1));
+    $secondBuyQuantity = max(1, (int)($promotion['second_buy_quantity'] ?? 1));
     $productLines = [];
     $regularValue = 0.0;
     $hasRegularValue = false;
     $type = $promotion['promotion_type'] ?? $promotion['discount_type'];
+    $linkedProductIds = [];
+    foreach (array_merge($analysisProductIds, $analysisRewardProductIds, $secondProductIds) as $productId) {
+        if (isset($productsById[$productId])) {
+            $linkedProductIds[$productId] = true;
+        }
+    }
+    foreach ($products as $product) {
+        if (in_array((int)$product['category_id'], $analysisCategoryIds, true)) {
+            $linkedProductIds[(int)$product['id']] = true;
+        }
+    }
 
     if (in_array($type, ['bogo', 'buy_x_get_y'], true)) {
         foreach ($analysisProductIds as $productId) {
@@ -185,9 +243,6 @@ foreach ($promotions as $promotion) {
             $regularValue += $lineTotal;
             $hasRegularValue = true;
             $productLines[] = ['kind' => 'Buy', 'quantity' => $analysisBuyQuantity, 'product' => $product, 'line_total' => $lineTotal];
-        }
-        if (!$analysisRewardProductIds) {
-            $analysisRewardProductIds = $analysisProductIds;
         }
         foreach ($analysisRewardProductIds as $productId) {
             if (!isset($productsById[$productId])) continue;
@@ -201,10 +256,18 @@ foreach ($promotions as $promotion) {
         foreach ($analysisProductIds as $productId) {
             if (!isset($productsById[$productId])) continue;
             $product = $productsById[$productId];
-            $lineTotal = (float)$product['price'];
+            $lineTotal = (float)$product['price'] * $analysisBuyQuantity;
             $regularValue += $lineTotal;
             $hasRegularValue = true;
-            $productLines[] = ['kind' => 'Combo', 'quantity' => 1, 'product' => $product, 'line_total' => $lineTotal];
+            $productLines[] = ['kind' => 'Group 1', 'quantity' => $analysisBuyQuantity, 'product' => $product, 'line_total' => $lineTotal];
+        }
+        foreach ($secondProductIds as $productId) {
+            if (!isset($productsById[$productId])) continue;
+            $product = $productsById[$productId];
+            $lineTotal = (float)$product['price'] * $secondBuyQuantity;
+            $regularValue += $lineTotal;
+            $hasRegularValue = true;
+            $productLines[] = ['kind' => 'Group 2', 'quantity' => $secondBuyQuantity, 'product' => $product, 'line_total' => $lineTotal];
         }
     } else {
         foreach (array_unique(array_merge($analysisProductIds, $analysisRewardProductIds)) as $productId) {
@@ -222,6 +285,7 @@ foreach ($promotions as $promotion) {
             $analysisCategoryIds
         ))),
         'product_lines' => $productLines,
+        'product_count' => count($linkedProductIds),
         'regular_value' => $regularValue,
         'has_regular_value' => $hasRegularValue
     ];
@@ -233,7 +297,7 @@ require_once __DIR__ . '/includes/sidebar.php';
 <main class="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-[#0c0c0e]">
     <div class="max-w-7xl mx-auto space-y-6">
         <div class="flex items-center justify-between gap-4">
-            <div><h2 class="text-2xl font-black tracking-tight text-white">Promotions</h2><p class="text-xs text-stone-400">Create standalone order promotions. Product prices and catalog discounts are not changed.</p></div>
+            <div><h2 class="text-2xl font-black tracking-tight text-white">Promotions</h2><p class="text-xs text-stone-400">Create product-based offers that cashiers can select from the POS menu.</p></div>
             <button onclick="openPromotionModal()" class="inline-flex items-center gap-2 px-4 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-2xl text-xs"><i class="fa-solid fa-plus"></i> New Promotion</button>
         </div>
         <?php if ($error): ?><div class="p-3.5 bg-red-950 border border-red-800 rounded-2xl text-red-300 text-xs"><?= e($error) ?></div><?php endif; ?>
@@ -244,8 +308,10 @@ require_once __DIR__ . '/includes/sidebar.php';
                         <tr>
                             <th class="p-3.5">Promotion</th>
                             <th class="p-3.5">Products &amp; Categories</th>
+                            <th class="p-3.5 text-center">Product Count</th>
                             <th class="p-3.5">Actual Retail Value</th>
-                            <th class="p-3.5">Discount / Offer</th>
+                            <th class="p-3.5 text-right">Usage / Revenue</th>
+                            <th class="p-3.5">Offer / Bundle Price</th>
                             <th class="p-3.5">Period</th>
                             <th class="p-3.5">Status</th>
                             <th class="p-3.5 text-center">Actions</th>
@@ -279,6 +345,10 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     <span class="text-stone-500">No analytical products selected</span>
                                 <?php endif; ?>
                             </td>
+                            <?php $usage = $promotionUsage[(int)$promotion['id']] ?? null; ?>
+                            <td class="p-3.5 text-center">
+                                <span class="rounded-lg bg-stone-800 px-2.5 py-1 font-black text-stone-200"><?= (int)$analytics['product_count'] ?></span>
+                            </td>
                             <td class="p-3.5 whitespace-nowrap font-bold text-amber-300">
                                 <?php if ($analytics['has_regular_value']): ?>
                                     <?= e($currency) ?> <?= number_format((float)$analytics['regular_value'], 2) ?>
@@ -287,7 +357,11 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     <span class="text-stone-500">-</span>
                                 <?php endif; ?>
                             </td>
-                            <td class="p-3.5 text-emerald-400 font-bold"><?= $promotion['discount_type'] === 'fixed' ? e($currency) . ' ' . number_format($promotion['discount_value'], 2) : number_format($promotion['discount_value'], 2) . '%' ?></td>
+                            <td class="p-3.5 text-right">
+                                <span class="block font-bold text-white"><?= (int)($usage['usage_count'] ?? 0) ?> orders</span>
+                                <span class="mt-0.5 block text-[10px] font-semibold text-emerald-400"><?= e($currency) ?> <?= number_format((float)($usage['net_revenue'] ?? 0), 2) ?></span>
+                            </td>
+                            <td class="p-3.5 text-emerald-400 font-bold"><?= e(getPromotionOfferSummary($promotion, $currency)) ?></td>
                             <td class="p-3.5 text-stone-400"><?= e($promotion['start_at'] ?: 'Any time') ?> to <?= e($promotion['end_at'] ?: 'No end') ?></td>
                             <td class="p-3.5"><span class="px-2 py-1 rounded-full <?= $promotion['status'] === 'active' ? 'bg-emerald-950 text-emerald-400' : 'bg-stone-800 text-stone-500' ?>"><?= e($promotion['status']) ?></span></td>
                             <td class="p-3.5 text-center">
@@ -302,7 +376,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                         </tr>
                     <?php endforeach; ?>
                     <?php if (!$promotions): ?>
-                        <tr><td colspan="7" class="p-8 text-center text-stone-500">No promotions created yet.</td></tr>
+                        <tr><td colspan="9" class="p-8 text-center text-stone-500">No promotions created yet.</td></tr>
                     <?php endif; ?>
                     </tbody>
                 </table>
@@ -311,7 +385,7 @@ require_once __DIR__ . '/includes/sidebar.php';
     </div>
 </main>
 <div id="promotion-rule-modal" class="modal-overlay fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-6">
-    <div class="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-stone-800 bg-stone-900 text-white shadow-2xl">
+    <div class="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-stone-800 bg-stone-900 text-white shadow-2xl">
         <div class="flex items-start justify-between border-b border-stone-800 px-5 py-4 sm:px-7">
             <div>
                 <p class="text-[10px] font-bold uppercase tracking-[0.2em] text-red-400">Promotion setup</p>
@@ -369,9 +443,10 @@ require_once __DIR__ . '/includes/sidebar.php';
                             <select name="discount_type" id="rule_discount_type" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-3 text-sm text-white focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20">
                                 <option value="percentage">Percentage (%)</option><option value="fixed">Fixed amount (<?= e($currency) ?>)</option>
                             </select>
+                            <input type="hidden" name="discount_type" id="rule_fixed_discount_type" value="fixed" disabled>
                         </div>
                         <div>
-                            <label for="rule_discount_value" class="mb-1.5 block text-xs font-semibold text-stone-300">Discount / offer amount</label>
+                            <label for="rule_discount_value" id="rule_discount_value_label" class="mb-1.5 block text-xs font-semibold text-stone-300">Discount / offer amount</label>
                             <input type="number" min="0" step="0.01" name="discount_value" id="rule_discount_value" required placeholder="Enter value" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-3 text-sm text-white placeholder:text-stone-500 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20">
                         </div>
                         <div>
@@ -404,31 +479,16 @@ require_once __DIR__ . '/includes/sidebar.php';
                 <section class="rounded-2xl border border-stone-800 bg-stone-950/60 p-4 sm:p-5">
                     <div class="mb-4 flex items-center gap-3">
                         <span class="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-950 text-xs font-black text-amber-300">03</span>
-                        <div><h4 class="text-sm font-bold text-white">Product details for the grid</h4><p class="text-[11px] text-stone-500">Optional details used to show products and retail value on this page.</p></div>
+                        <div><h4 class="text-sm font-bold text-white">Products included in the offer</h4><p class="text-[11px] text-stone-500">Cashiers can open this offer in POS; the offer discount applies when its product and quantity rules are met.</p></div>
                     </div>
                     <div class="mb-4 flex gap-3 rounded-xl border border-sky-900/70 bg-sky-950/30 p-3.5 text-xs text-sky-200">
                         <i class="fa-solid fa-circle-info mt-0.5"></i>
-                        <p>These selections are for promotion analysis display only. They do not change checkout prices, order totals, or reports.</p>
+                        <p>For free-item offers, each selected buy product qualifies separately, so quantities of different buy products are not combined. Add the selected free reward product to the POS cart too. For combo offers, select a fixed bundle price and fill both required product groups.</p>
                     </div>
-                    <div class="mb-4">
-                        <div class="mb-2 flex items-center justify-between gap-3">
-                            <div><h5 class="text-xs font-bold text-stone-200">Categories</h5><p class="text-[10px] text-stone-500">Optional. Select all that apply.</p></div>
-                            <span id="rule_category_count" class="text-[10px] text-stone-400">0 selected</span>
-                        </div>
-                        <div id="rule_category_options" class="grid max-h-36 grid-cols-1 gap-2 overflow-y-auto rounded-xl border border-stone-800 bg-stone-900 p-3 sm:grid-cols-2 lg:grid-cols-3">
-                            <?php foreach ($categories as $category): ?>
-                                <label data-promotion-option class="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-stone-300 hover:bg-stone-800">
-                                    <input type="checkbox" name="analysis_category_ids[]" value="<?= (int)$category['id'] ?>" onchange="updatePromotionSelectionCount('rule_category_options', 'rule_category_count')" class="h-4 w-4 shrink-0 accent-red-500">
-                                    <span><?= e($category['name']) ?></span>
-                                </label>
-                            <?php endforeach; ?>
-                            <?php if (!$categories): ?><p class="col-span-full text-xs text-stone-500">No product categories available.</p><?php endif; ?>
-                        </div>
-                    </div>
-                    <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                    <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
                         <div class="rounded-xl border border-stone-800 bg-stone-900 p-3">
                             <div class="mb-2 flex items-start justify-between gap-3">
-                                <div><h5 class="text-xs font-bold text-stone-200">Buy products</h5><p class="text-[10px] text-stone-500">Items included in the offer.</p></div>
+                                <div><h5 class="text-xs font-bold text-stone-200">Buy products · Group 1</h5><p class="text-[10px] text-stone-500">Each product qualifies separately.</p></div>
                                 <span id="rule_product_count" class="shrink-0 text-[10px] text-stone-400">0 selected</span>
                             </div>
                             <input type="search" oninput="filterPromotionOptions(this, 'rule_product_options')" placeholder="Search products..." aria-label="Search buy products" class="mb-2 w-full rounded-lg border border-stone-700 bg-stone-800 px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:border-red-500 focus:outline-none">
@@ -443,12 +503,29 @@ require_once __DIR__ . '/includes/sidebar.php';
                                 <?php if (!$products): ?><p class="p-2 text-xs text-stone-500">No products available.</p><?php endif; ?>
                             </div>
                         </div>
-                        <div class="rounded-xl border border-stone-800 bg-stone-900 p-3">
+                        <div class="rounded-xl border border-stone-800 bg-stone-900 p-3" id="rule_second_product_group">
                             <div class="mb-2 flex items-start justify-between gap-3">
-                                <div><h5 class="text-xs font-bold text-stone-200">Get products</h5><p class="text-[10px] text-stone-500">Reward items, when applicable.</p></div>
+                                <div><h5 class="text-xs font-bold text-stone-200">Required products · Group 2</h5><p class="text-[10px] text-stone-500">Only needed for combo offers.</p></div>
+                                <span id="rule_second_product_count" class="shrink-0 text-[10px] text-stone-400">0 selected</span>
+                            </div>
+                            <input type="search" oninput="filterPromotionOptions(this, 'rule_second_product_options')" placeholder="Search products..." aria-label="Search second group products" class="mb-2 w-full rounded-lg border border-stone-700 bg-stone-800 px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:border-red-500 focus:outline-none">
+                            <div id="rule_second_product_options" class="max-h-56 space-y-1 overflow-y-auto">
+                                <?php foreach ($products as $product): ?>
+                                    <label data-promotion-option class="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 hover:bg-stone-800">
+                                        <input type="checkbox" name="second_product_ids[]" value="<?= (int)$product['id'] ?>" onchange="updatePromotionSelectionCount('rule_second_product_options', 'rule_second_product_count')" class="mt-0.5 h-4 w-4 shrink-0 accent-red-500">
+                                        <span class="min-w-0 flex-1"><span class="block truncate text-xs font-semibold text-stone-200"><?= e($product['name']) ?></span><span class="mt-0.5 block truncate text-[10px] text-stone-500"><?= e($product['category_name'] ?? 'Uncategorized') ?></span></span>
+                                        <span class="shrink-0 text-[10px] text-stone-400"><?= e($currency) ?> <?= number_format((float)$product['price'], 2) ?></span>
+                                    </label>
+                                <?php endforeach; ?>
+                                <?php if (!$products): ?><p class="p-2 text-xs text-stone-500">No products available.</p><?php endif; ?>
+                            </div>
+                        </div>
+                        <div class="rounded-xl border border-stone-800 bg-stone-900 p-3" id="rule_reward_product_group">
+                            <div class="mb-2 flex items-start justify-between gap-3">
+                                <div><h5 class="text-xs font-bold text-stone-200">Free reward products</h5><p class="text-[10px] text-stone-500">Reward item(s) added to the order.</p></div>
                                 <span id="rule_reward_product_count" class="shrink-0 text-[10px] text-stone-400">0 selected</span>
                             </div>
-                            <input type="search" oninput="filterPromotionOptions(this, 'rule_reward_product_options')" placeholder="Search products..." aria-label="Search get products" class="mb-2 w-full rounded-lg border border-stone-700 bg-stone-800 px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:border-red-500 focus:outline-none">
+                            <input type="search" oninput="filterPromotionOptions(this, 'rule_reward_product_options')" placeholder="Search reward products..." aria-label="Search reward products" class="mb-2 w-full rounded-lg border border-stone-700 bg-stone-800 px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:border-red-500 focus:outline-none">
                             <div id="rule_reward_product_options" class="max-h-56 space-y-1 overflow-y-auto">
                                 <?php foreach ($products as $product): ?>
                                     <label data-promotion-option class="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 hover:bg-stone-800">
@@ -463,12 +540,16 @@ require_once __DIR__ . '/includes/sidebar.php';
                     </div>
                     <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
-                            <label for="rule_analysis_buy_quantity" class="mb-1.5 block text-xs font-semibold text-stone-300">Buy quantity <span class="font-normal text-stone-500">(grid only)</span></label>
+                            <label for="rule_analysis_buy_quantity" class="mb-1.5 block text-xs font-semibold text-stone-300">Buy quantity of each product</label>
                             <input type="number" min="1" max="999" name="analysis_buy_quantity" id="rule_analysis_buy_quantity" value="1" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-3 text-sm text-white focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20">
                         </div>
                         <div>
-                            <label for="rule_analysis_get_quantity" class="mb-1.5 block text-xs font-semibold text-stone-300">Get quantity <span class="font-normal text-stone-500">(grid only)</span></label>
+                            <label for="rule_analysis_get_quantity" class="mb-1.5 block text-xs font-semibold text-stone-300">Free reward quantity</label>
                             <input type="number" min="1" max="999" name="analysis_get_quantity" id="rule_analysis_get_quantity" value="1" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-3 text-sm text-white focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20">
+                        </div>
+                        <div class="mt-4">
+                            <label for="rule_second_buy_quantity" class="mb-1.5 block text-xs font-semibold text-stone-300">Group 2 required quantity <span class="font-normal text-stone-500">(combo offers)</span></label>
+                            <input type="number" min="1" max="999" name="second_buy_quantity" id="rule_second_buy_quantity" value="1" class="w-full rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-3 text-sm text-white sm:max-w-xs focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20">
                         </div>
                     </div>
                 </section>
@@ -501,14 +582,43 @@ function filterPromotionOptions(input, containerId) {
 }
 
 function refreshPromotionSelectionCounts() {
-    updatePromotionSelectionCount('rule_category_options', 'rule_category_count');
     updatePromotionSelectionCount('rule_product_options', 'rule_product_count');
+    updatePromotionSelectionCount('rule_second_product_options', 'rule_second_product_count');
     updatePromotionSelectionCount('rule_reward_product_options', 'rule_reward_product_count');
 }
 
 function resetPromotionProductFilters() {
     document.querySelectorAll('#promotion-rule-modal input[type="search"]').forEach(input => input.value = '');
-    document.querySelectorAll('#rule_category_options [data-promotion-option], #rule_product_options [data-promotion-option], #rule_reward_product_options [data-promotion-option]').forEach(option => option.hidden = false);
+    document.querySelectorAll('#rule_product_options [data-promotion-option], #rule_second_product_options [data-promotion-option], #rule_reward_product_options [data-promotion-option]').forEach(option => option.hidden = false);
+}
+
+function updatePromotionOfferFields() {
+    const type = document.getElementById('rule_promotion_type').value;
+    const valueLabel = document.getElementById('rule_discount_value_label');
+    const valueType = document.getElementById('rule_discount_type');
+    const secondGroup = document.getElementById('rule_second_product_group');
+    const rewardGroup = document.getElementById('rule_reward_product_group');
+    const rewardQuantity = document.getElementById('rule_analysis_get_quantity').closest('div');
+    const secondQuantity = document.getElementById('rule_second_buy_quantity');
+    const isCombo = type === 'combo';
+    const isFreeItemOffer = ['bogo', 'buy_x_get_y'].includes(type);
+    if (type === 'combo') {
+        valueLabel.textContent = 'Bundle price';
+        valueType.value = 'fixed';
+        valueType.disabled = true;
+        document.getElementById('rule_fixed_discount_type').disabled = false;
+    } else {
+        valueLabel.textContent = 'Discount / offer amount';
+        valueType.disabled = false;
+        document.getElementById('rule_fixed_discount_type').disabled = true;
+    }
+    secondGroup.classList.toggle('opacity-50', !isCombo);
+    rewardGroup.classList.toggle('opacity-50', !isFreeItemOffer);
+    rewardQuantity.classList.toggle('opacity-50', !isFreeItemOffer);
+    secondGroup.querySelectorAll('input[type="checkbox"]').forEach(input => input.disabled = !isCombo);
+    rewardGroup.querySelectorAll('input[type="checkbox"]').forEach(input => input.disabled = !isFreeItemOffer);
+    secondQuantity.disabled = !isCombo;
+    document.getElementById('rule_analysis_get_quantity').disabled = !isFreeItemOffer;
 }
 
 function openPromotionModal() {
@@ -518,6 +628,7 @@ function openPromotionModal() {
     document.getElementById('rule_promotion_id').value = '';
     resetPromotionProductFilters();
     refreshPromotionSelectionCounts();
+    updatePromotionOfferFields();
     openModal('promotion-rule-modal');
 }
 
@@ -526,8 +637,8 @@ function editPromotion(promotion) {
     document.getElementById('rule_promotion_id').value = promotion.id;
     document.getElementById('rule_name').value = promotion.name;
     document.getElementById('rule_promotion_type').value = promotion.promotion_type || promotion.discount_type;
-    setSelectedValues('rule_category_options', promotion.analysis_category_ids);
     setSelectedValues('rule_product_options', promotion.analysis_product_ids);
+    setSelectedValues('rule_second_product_options', promotion.second_product_ids);
     setSelectedValues('rule_reward_product_options', promotion.analysis_reward_product_ids);
     document.getElementById('rule_discount_type').value = promotion.discount_type;
     document.getElementById('rule_discount_value').value = promotion.discount_value;
@@ -535,6 +646,7 @@ function editPromotion(promotion) {
     document.getElementById('rule_get_quantity').value = promotion.get_quantity || 1;
     document.getElementById('rule_analysis_buy_quantity').value = promotion.analysis_buy_quantity || 1;
     document.getElementById('rule_analysis_get_quantity').value = promotion.analysis_get_quantity || 1;
+    document.getElementById('rule_second_buy_quantity').value = promotion.second_buy_quantity || 1;
     document.getElementById('rule_minimum_spend').value = promotion.minimum_spend || '';
     document.getElementById('rule_minimum_points').value = promotion.minimum_points || '';
     document.getElementById('rule_day_of_week').value = promotion.day_of_week || '';
@@ -543,7 +655,10 @@ function editPromotion(promotion) {
     document.getElementById('rule_status').value = promotion.status;
     resetPromotionProductFilters();
     refreshPromotionSelectionCounts();
+    updatePromotionOfferFields();
     openModal('promotion-rule-modal');
 }
+
+document.getElementById('rule_promotion_type').addEventListener('change', updatePromotionOfferFields);
 </script>
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

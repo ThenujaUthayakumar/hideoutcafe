@@ -6,10 +6,42 @@ if (!isset($settings)) {
     $settings = getSettings();
 }
 $currency = $settings['currency_symbol'] ?? 'Rs.';
-$discountAmount = (float)($order['discount_amount'] ?? 0);
+$discountAmount = (float)$billPresentation['normal_discount'];
 $formatReceiptAmount = static function ($amount): string {
     return rtrim(rtrim(number_format((float)$amount, 2, '.', ''), '0'), '.');
 };
+$promotionFreeItems = array_values(array_filter($order['items'], static function ($item) {
+    return (int)($item['promotion_free_quantity'] ?? 0) > 0;
+}));
+
+// Build per-promotion breakdown for receipt
+$receiptPromotions = [];
+if (!empty($order['promotion_names'])) {
+    $promoNames = explode(' | ', (string)$order['promotion_names']);
+    $promoIds   = !empty($order['promotion_ids']) ? explode(',', (string)$order['promotion_ids']) : [];
+    // If multiple promotions recorded, show each; otherwise show combined
+    $totalPromoDiscount = max(0, (float)($order['promotion_discount'] ?? 0));
+    if (count($promoNames) > 1) {
+        // We'll show total promotion discount split equally (names are shown separately)
+        $perPromo = $totalPromoDiscount / count($promoNames);
+        foreach ($promoNames as $pName) {
+            $receiptPromotions[] = ['name' => trim($pName), 'discount' => $perPromo, 'free_items' => []];
+        }
+    } else {
+        $receiptPromotions[] = ['name' => trim($promoNames[0]), 'discount' => $totalPromoDiscount, 'free_items' => []];
+    }
+    // Attach free items to first promotion that has them
+    if (!empty($promotionFreeItems) && !empty($receiptPromotions)) {
+        $receiptPromotions[0]['free_items'] = $promotionFreeItems;
+    }
+} elseif (!empty($order['promotion_id'])) {
+    // Legacy single promotion
+    $totalPromoDiscount = max(0, (float)($order['promotion_discount'] ?? 0));
+    if ($totalPromoDiscount > 0) {
+        $promoName = $billPresentation['promotion_name'] ?? 'Promotion';
+        $receiptPromotions[] = ['name' => $promoName, 'discount' => $totalPromoDiscount, 'free_items' => $promotionFreeItems];
+    }
+}
 ?>
 <div class="receipt-container" id="thermal-receipt-area">
     <!-- Header / Brand -->
@@ -55,8 +87,23 @@ $formatReceiptAmount = static function ($amount): string {
             </tr>
         </thead>
         <tbody>
-            <?php foreach ($order['items'] as $item): ?>
+            <?php if ($billPresentation['combo']): ?>
+            <tr>
+                <td class="py-1 align-top">
+                    <div class="leading-tight"><?= e($billPresentation['combo']['name']) ?></div>
+                    <div class="text-[11px] text-stone-600">
+                        <?php foreach ($billPresentation['combo']['contents'] as $name => $quantity): ?>
+                            <div><?= e($name) ?> × <?= (int)$quantity ?></div>
+                        <?php endforeach; ?>
+                    </div>
+                </td>
+                <td class="py-1 text-center align-top"><?= (int)$billPresentation['combo']['quantity'] ?></td>
+                <td class="py-1 text-right align-top"><?= number_format((float)$billPresentation['combo']['total'], 2) ?></td>
+            </tr>
+            <?php endif; ?>
+            <?php foreach ($billPresentation['items'] as $presentationItem): ?>
             <?php
+            $item = $presentationItem['item'];
             $mods = !empty($item['modifiers_json']) ? json_decode($item['modifiers_json'], true) : [];
             $priceBreakdown = !empty($item['variant_name'])
                 ? e($item['variant_name']) . ' · ' . $formatReceiptAmount($item['unit_price'])
@@ -64,7 +111,10 @@ $formatReceiptAmount = static function ($amount): string {
             foreach (is_array($mods) ? $mods : [] as $modifier) {
                 $priceBreakdown .= ' + ' . e($modifier['name']) . ' ' . $formatReceiptAmount($modifier['price']);
             }
+            $paidQuantity = (int)$presentationItem['quantity'];
+            $paidSubtotal = (float)$presentationItem['subtotal'];
             ?>
+            <?php if ($paidQuantity > 0): ?>
             <tr>
                 <td class="py-1 align-top">
                     <div class="leading-tight"><?= e($item['product_name']) ?></div>
@@ -77,14 +127,34 @@ $formatReceiptAmount = static function ($amount): string {
                     }
                     ?>
                 </td>
-                <td class="py-1 text-center align-top"><?= (int)$item['quantity'] ?></td>
-                <!-- <td class="py-1.5 text-right align-top"><?= number_format($item['unit_price'], 2) ?></td> -->
-                <!-- <td class="py-1.5 text-right align-top font-bold"><?= number_format($item['subtotal'], 2) ?></td> -->
-                <td class="py-1 text-right align-top"><?= number_format($item['subtotal'], 2) ?></td>
+                <td class="py-1 text-center align-top"><?= $paidQuantity ?></td>
+                <td class="py-1 text-right align-top"><?= number_format($paidSubtotal, 2) ?></td>
             </tr>
+            <?php endif; ?>
             <?php endforeach; ?>
         </tbody>
     </table>
+
+    <?php if (!empty($receiptPromotions)): ?>
+    <!-- Promotions Section — each promotion listed separately -->
+    <div class="border-t border-dashed border-stone-500 pt-1 pb-1 text-xs">
+        <div class="font-bold uppercase tracking-wide mb-1">— Promotions Applied —</div>
+        <?php foreach ($receiptPromotions as $rp): ?>
+        <div class="mt-1">
+            <div class="flex justify-between gap-2 font-semibold">
+                <span><?= e($rp['name']) ?></span>
+                <span class="font-bold">-<?= number_format((float)$rp['discount'], 2) ?></span>
+            </div>
+            <?php foreach ($rp['free_items'] as $freeItem): ?>
+            <div class="flex justify-between gap-2 pl-2 text-stone-600">
+                <span>🎁 <?= e($freeItem['product_name']) ?> × <?= (int)$freeItem['promotion_free_quantity'] ?> <span class="font-bold">(FREE)</span></span>
+                <span>0.00</span>
+            </div>
+            <?php endforeach; ?>
+        </div>
+        <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
 
     <div class="receipt-divider-double"></div>
 
@@ -92,18 +162,26 @@ $formatReceiptAmount = static function ($amount): string {
     <div class="text-sm space-y-1">
         <div class="flex justify-between font-normal">
             <span>Subtotal:</span>
-            <span> <?= number_format($order['subtotal'], 2) ?></span>
+            <span> <?= number_format((float)$billPresentation['subtotal'], 2) ?></span>
         </div>
-        <div class="flex justify-between text-sm font-black pt-0.5">
-            <span>Total:</span>
-            <span><?= number_format($order['grand_total'], 2) ?></span>
+        <?php if (!empty($receiptPromotions)): ?>
+        <?php foreach ($receiptPromotions as $rp): ?>
+        <div class="flex justify-between font-normal text-xs">
+            <span><?= e($rp['name']) ?>:</span>
+            <span>-<?= number_format((float)$rp['discount'], 2) ?></span>
         </div>
+        <?php endforeach; ?>
+        <?php endif; ?>
         <?php if ($discountAmount > 0): ?>
         <div class="flex justify-between font-normal">
             <span>Discount:</span>
             <span>-<?= number_format($discountAmount, 2) ?></span>
         </div>
         <?php endif; ?>
+        <div class="flex justify-between text-sm font-black pt-0.5">
+            <span>Total:</span>
+            <span><?= number_format($order['grand_total'], 2) ?></span>
+        </div>
         <div class="receipt-divider"></div>
         <?php if ($order['paid_amount'] > 0): ?>
         <div class="flex justify-between font-normal">
@@ -135,8 +213,5 @@ $formatReceiptAmount = static function ($amount): string {
             🎭The Professor says: <?= e($order['customer_name'] ?? ''); ?>, have an unforgettable Happy Birthday!🎂
         </div>
         <?php endif; ?>
-        <!-- <div class="text-[10px] text-stone-400 font-mono tracking-widest pt-1">
-            * <?= e($order['invoice_no']) ?> *
-        </div> -->
     </div>
 </div>

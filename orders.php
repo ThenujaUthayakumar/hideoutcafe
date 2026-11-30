@@ -11,7 +11,9 @@ $currency = $settings['currency_symbol'] ?? 'Rs.';
 $currentUser = currentUser();
 $isCashier = hasRole(ROLE_CASHIER);
 ensurePromotionsSchema();
-$activePaymentPromotions = getActivePromotions();
+$activePaymentPromotions = array_values(array_filter(getActivePromotions(), static function ($promotion) {
+    return !in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true);
+}));
 $paymentCustomers = db()->fetchAll(
     "SELECT id, name, phone, dob, loyalty_points
      FROM customers
@@ -204,6 +206,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
                 [':id' => $promotionIdInput]
             );
             if ($promotion) {
+                if (in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)) {
+                    throw new Exception('Product-based promotions must be selected when creating the order in POS.');
+                }
                 $promotionQualifies = $promotion['promotion_type'] !== 'minimum_spend'
                     || $subtotal >= (float)$promotion['minimum_spend'];
                 if ($promotion['promotion_type'] === 'loyalty') {
@@ -248,6 +253,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
             "UPDATE orders
              SET subtotal = :subtotal,
                  discount_amount = :discount_amount,
+                 promotion_id = :promotion_id,
                  promotion_discount = :promotion_discount,
                  normal_discount = :normal_discount,
                  discount_percent = :discount_percent,
@@ -258,6 +264,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
             [
                 ':subtotal' => $subtotal,
                 ':discount_amount' => $discountAmount,
+                ':promotion_id' => $promotionIdInput > 0 ? $promotionIdInput : null,
                 ':promotion_discount' => $promotionDiscount,
                 ':normal_discount' => $normalDiscount,
                 ':discount_percent' => $discountTypeInput === 'percentage' ? max(0, $discountValue) : 0,
