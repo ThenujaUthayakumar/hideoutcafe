@@ -42,7 +42,17 @@ if ($copy !== 'kitchen' && $order['payment_status'] !== 'paid') {
     die("The customer bill is available after payment is recorded.");
 }
 
-$order['items'] = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id", [':id' => $orderId]);
+$order['items'] = db()->fetchAll("SELECT * FROM order_items WHERE order_id = :id ORDER BY id ASC", [':id' => $orderId]);
+$billPromotion = null;
+if (!empty($order['promotion_id'])) {
+    ensurePromotionsSchema();
+    $billPromotion = db()->fetchOne("SELECT * FROM promotions WHERE id = :id", [':id' => (int)$order['promotion_id']]);
+}
+$billPresentation = getOrderBillPresentation($order, $order['items'], $billPromotion);
+// Pass promotion_name into billPresentation for receipt template
+if ($billPromotion) {
+    $billPresentation['promotion_name'] = $billPromotion['name'];
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">

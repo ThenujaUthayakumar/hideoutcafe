@@ -6,6 +6,22 @@
 if (!isset($settings)) {
     $settings = getSettings();
 }
+$kitchenItems = [];
+foreach ($order['items'] as $item) {
+    $itemQuantity = max(0, (int)($item['quantity'] ?? 0));
+    if ($itemQuantity < 1) continue;
+    $key = implode('|', [
+        (int)($item['product_id'] ?? 0),
+        (string)($item['variant_name'] ?? ''),
+        (string)($item['modifiers_json'] ?? '[]'),
+        (string)($item['notes'] ?? '')
+    ]);
+    if (!isset($kitchenItems[$key])) {
+        $kitchenItems[$key] = $item;
+        $kitchenItems[$key]['quantity'] = 0;
+    }
+    $kitchenItems[$key]['quantity'] += $itemQuantity;
+}
 ?>
 <div class="receipt-container" id="thermal-receipt-area-kitchen">
     <!-- Header / Brand -->
@@ -27,7 +43,7 @@ if (!isset($settings)) {
             <span class="receipt-meta-value"><?php echo e($order['cashier_name'] ?? 'Staff'); ?></span>
         </div>
         <div class="receipt-meta-inline">
-            <span class="font-normal"><?php echo date('d-M-y H:i', strtotime($order['created_at'])); ?></span>
+            <span class="font-normal"><?php echo date('d-M-Y H:i', strtotime($order['created_at'])); ?></span>
             <span class="uppercase font-normal"><?= e(str_replace('_', ' ', $order['order_type'])) ?></span>
             <span class="font-normal"><?php echo e($order['table_name'] ?? '-'); ?></span>
         </div>
@@ -44,33 +60,27 @@ if (!isset($settings)) {
             </tr>
         </thead>
         <tbody>
-            <?php foreach ($order['items'] as $item): ?>
+            <?php foreach ($kitchenItems as $item): ?>
+            <?php
+            $itemQuantity = max(0, (int)$item['quantity']);
+            $details = [];
+            if (!empty($item['variant_name'])) {
+                $details[] = $item['variant_name'];
+            }
+            $modifiers = !empty($item['modifiers_json']) ? json_decode($item['modifiers_json'], true) : [];
+            foreach (is_array($modifiers) ? $modifiers : [] as $modifier) {
+                if (!empty($modifier['name'])) {
+                    $details[] = $modifier['name'];
+                }
+            }
+            ?>
             <tr>
                 <td class="py-1 align-top">
-                    <div class="leading-tight">
-                        <?php echo e($item['product_name']); ?>
-                        <?php
-                        $details = [];
-
-                        if (!empty($item['variant_name'])) {
-                            $details[] = $item['variant_name'];
-                        }
-
-                        $modifiers = !empty($item['modifiers_json']) ? json_decode($item['modifiers_json'], true) : [];
-
-                        foreach (is_array($modifiers) ? $modifiers : [] as $modifier) {
-                            if (!empty($modifier['name'])) {
-                                $details[] = $modifier['name'];
-                            }
-                        }
-
-                        if (!empty($details)) {
-                            echo '<span class="text-[11px] text-stone-600">(' . e(implode(' + ', $details)) . ')</span>';
-                        }
-                        ?>
+                    <div class="leading-tight"><?= e($item['product_name']) ?>
+                        <?php if ($details): ?><span class="text-[11px] text-stone-600">(<?= e(implode(' + ', $details)) ?>)</span><?php endif; ?>
                     </div>
                 </td>
-                <td class="py-1 text-center align-top"><?php echo (int)$item['quantity']; ?></td>
+                <td class="py-1 text-center align-top"><?= $itemQuantity ?></td>
             </tr>
             <?php endforeach; ?>
         </tbody>

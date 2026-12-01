@@ -146,6 +146,7 @@ CREATE TABLE `orders` (
   `order_type` ENUM('dine_in', 'takeaway', 'delivery') NOT NULL DEFAULT 'dine_in',
   `table_id` INT NULL,
   `customer_id` INT NULL,
+  `promotion_id` INT NULL,
   `user_id` INT NOT NULL,
   `subtotal` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `discount_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
@@ -163,7 +164,7 @@ CREATE TABLE `orders` (
   `payment_status` ENUM('paid', 'unpaid', 'refunded', 'partially_refunded') NOT NULL DEFAULT 'paid',
   `order_status` ENUM('pending', 'preparing', 'ready', 'completed', 'cancelled') NOT NULL DEFAULT 'completed',
   `notes` TEXT NULL,
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (`table_id`) REFERENCES `tables`(`id`) ON DELETE SET NULL,
   FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE SET NULL,
   FOREIGN KEY (`user_id`) REFERENCES `users`(`id`)
@@ -181,6 +182,7 @@ CREATE TABLE `order_items` (
   `subtotal` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `promotion_discount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `normal_discount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `promotion_free_quantity` INT NOT NULL DEFAULT 0,
   `modifiers_json` TEXT NULL,
   `notes` VARCHAR(255) NULL,
   FOREIGN KEY (`order_id`) REFERENCES `orders`(`id`) ON DELETE CASCADE,
@@ -242,11 +244,13 @@ CREATE TABLE `promotions` (
   `analysis_reward_product_ids` TEXT NULL,
   `analysis_buy_quantity` INT NOT NULL DEFAULT 1,
   `analysis_get_quantity` INT NOT NULL DEFAULT 1,
+  `second_product_ids` TEXT NULL,
+  `second_buy_quantity` INT NOT NULL DEFAULT 1,
   `minimum_spend` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `minimum_points` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `day_of_week` TINYINT NULL,
   `start_at` DATETIME NULL,
   `end_at` DATETIME NULL,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -336,6 +336,8 @@ function ensurePromotionsSchema(): void {
                 analysis_reward_product_ids TEXT NULL,
                 analysis_buy_quantity INT NOT NULL DEFAULT 1,
                 analysis_get_quantity INT NOT NULL DEFAULT 1,
+                second_product_ids TEXT NULL,
+                second_buy_quantity INT NOT NULL DEFAULT 1,
                 minimum_spend DECIMAL(10,2) NOT NULL DEFAULT 0.00,
                 minimum_points DECIMAL(10,2) NOT NULL DEFAULT 0.00,
                 day_of_week TINYINT NULL,
@@ -356,6 +358,8 @@ function ensurePromotionsSchema(): void {
             'analysis_reward_product_ids' => 'TEXT NULL',
             'analysis_buy_quantity' => 'INT NOT NULL DEFAULT 1',
             'analysis_get_quantity' => 'INT NOT NULL DEFAULT 1',
+            'second_product_ids' => 'TEXT NULL',
+            'second_buy_quantity' => 'INT NOT NULL DEFAULT 1',
             'minimum_spend' => 'DECIMAL(10,2) NOT NULL DEFAULT 0.00',
             'minimum_points' => 'DECIMAL(10,2) NOT NULL DEFAULT 0.00',
             'day_of_week' => 'TINYINT NULL'
@@ -364,6 +368,20 @@ function ensurePromotionsSchema(): void {
             if (!in_array($column, $existing, true)) {
                 db()->query("ALTER TABLE promotions ADD COLUMN `$column` $definition");
             }
+        }
+        $orderColumns = db()->fetchAll('SHOW COLUMNS FROM orders');
+        $orderExisting = array_column($orderColumns, 'Field');
+        if (!in_array('promotion_id', $orderExisting, true)) {
+            db()->query("ALTER TABLE orders ADD COLUMN promotion_id INT NULL AFTER customer_id");
+        }
+        if (!in_array('promotion_ids', $orderExisting, true)) {
+            db()->query("ALTER TABLE orders ADD COLUMN promotion_ids TEXT NULL AFTER promotion_id");
+        }
+        if (!in_array('promotion_names', $orderExisting, true)) {
+            db()->query("ALTER TABLE orders ADD COLUMN promotion_names TEXT NULL AFTER promotion_ids");
+        }
+        if (!in_array('promotion_breakdown', $orderExisting, true)) {
+            db()->query("ALTER TABLE orders ADD COLUMN promotion_breakdown TEXT NULL AFTER promotion_names");
         }
     } catch (Exception $e) {
         // The schema files remain the source of truth for fresh installations.
@@ -378,6 +396,368 @@ function getPromotionTypeLabel(string $type): string {
         'day_based' => 'Day-Based Promotion', 'loyalty' => 'Customer / Loyalty',
         'first_order' => 'First Order / New Customer', 'minimum_spend' => 'Minimum Spend'
     ][$type] ?? 'Promotion';
+}
+
+function getPromotionOfferSummary(array $promotion, string $currency = 'Rs.'): string {
+    $type = (string)($promotion['promotion_type'] ?? '');
+    if ($type === 'combo') {
+        return 'Bundle price ' . $currency . ' ' . number_format((float)($promotion['discount_value'] ?? 0), 2);
+    }
+    if (in_array($type, ['bogo', 'buy_x_get_y'], true)) {
+        $buy = max(1, (int)($promotion['analysis_buy_quantity'] ?? $promotion['buy_quantity'] ?? 1));
+        $get = max(1, (int)($promotion['analysis_get_quantity'] ?? $promotion['get_quantity'] ?? 1));
+        return 'Buy ' . $buy . ', get ' . $get . ' free';
+    }
+    return ($promotion['discount_type'] ?? 'percentage') === 'fixed'
+        ? $currency . ' ' . number_format((float)($promotion['discount_value'] ?? 0), 2)
+        : number_format((float)($promotion['discount_value'] ?? 0), 2) . '%';
+}
+
+function calculateProductPromotionDiscount(array $promotion, array $lines): float {
+    $readIds = static function ($value): array {
+        if ($value === null || $value === '') return [];
+        return array_values(array_unique(array_filter(array_map('intval', explode(',', (string)$value)), static function ($id) {
+            return $id > 0;
+        })));
+    };
+    $countFor = static function (array $ids, ?int $promotionId = null) use ($lines): int {
+        if (!$ids) return 0;
+        $hasTaggedLines = $promotionId !== null && array_filter($lines, static function ($line) use ($ids, $promotionId) {
+            return in_array((int)$line['product_id'], $ids, true) && (int)($line['promotion_id'] ?? 0) === $promotionId;
+        });
+        $count = 0;
+        foreach ($lines as $line) {
+            if (in_array((int)$line['product_id'], $ids, true)
+                && (!$hasTaggedLines || (int)($line['promotion_id'] ?? 0) === $promotionId)) {
+                $count += max(0, (int)$line['quantity']);
+            }
+        }
+        return $count;
+    };
+    $unitPricesFor = static function (array $ids, ?int $promotionId = null) use ($lines): array {
+        $prices = [];
+        $taggedRewardsExist = $promotionId !== null && array_filter($lines, static function ($line) use ($ids, $promotionId) {
+            return in_array((int)$line['product_id'], $ids, true)
+                && (int)($line['promotion_id'] ?? 0) === $promotionId;
+        });
+        foreach ($lines as $line) {
+            if (!in_array((int)$line['product_id'], $ids, true)) continue;
+            if ($taggedRewardsExist && (int)($line['promotion_id'] ?? 0) !== $promotionId) continue;
+            $quantity = max(0, (int)$line['quantity']);
+            $subtotal = max(0, (float)$line['subtotal'] - (float)($line['promotion_discount'] ?? 0));
+            if ($quantity < 1) continue;
+            $unitPrice = $subtotal / $quantity;
+            for ($i = 0; $i < $quantity; $i++) $prices[] = $unitPrice;
+        }
+        rsort($prices, SORT_NUMERIC);
+        return $prices;
+    };
+
+    $type = (string)($promotion['promotion_type'] ?? '');
+    $buyIds = $readIds($promotion['analysis_product_ids'] ?? null);
+    $rewardIds = $readIds($promotion['analysis_reward_product_ids'] ?? null);
+    $secondIds = $readIds($promotion['second_product_ids'] ?? null);
+    $buyQuantity = max(1, (int)($promotion['analysis_buy_quantity'] ?? $promotion['buy_quantity'] ?? 1));
+    $secondBuyQuantity = max(1, (int)($promotion['second_buy_quantity'] ?? 1));
+    if (!$buyIds || !in_array($type, ['bogo', 'buy_x_get_y', 'combo'], true)) return 0.0;
+    if ($type === 'combo' && array_intersect($buyIds, $secondIds)) return 0.0;
+
+    if ($type === 'combo') {
+        if (!$secondIds) return 0.0;
+        $promotionId = isset($promotion['id']) ? (int)$promotion['id'] : null;
+        $groups = intdiv($countFor($buyIds, $promotionId), $buyQuantity);
+        $groups = min($groups, intdiv($countFor($secondIds, $promotionId), $secondBuyQuantity));
+        if ($groups < 1) return 0.0;
+        $firstPrices = $unitPricesFor($buyIds, $promotionId);
+        $firstNeeded = $buyQuantity * $groups;
+        $secondPrices = $unitPricesFor($secondIds, $promotionId);
+        $secondNeeded = $secondBuyQuantity * $groups;
+        if (count($firstPrices) < $firstNeeded || count($secondPrices) < $secondNeeded) return 0.0;
+        $bundleGross = array_sum(array_slice($firstPrices, 0, $firstNeeded))
+            + array_sum(array_slice($secondPrices, 0, $secondNeeded));
+        $addonTotal = 0.0;
+        $taggedLinesExist = $promotionId !== null && array_filter($lines, static function ($line) use ($buyIds, $secondIds, $promotionId) {
+            return in_array((int)$line['product_id'], array_merge($buyIds, $secondIds), true)
+                && (int)($line['promotion_id'] ?? 0) === $promotionId;
+        });
+        foreach ($lines as $line) {
+            if (!in_array((int)$line['product_id'], array_merge($buyIds, $secondIds), true)) continue;
+            if ($taggedLinesExist && (int)($line['promotion_id'] ?? 0) !== $promotionId) continue;
+            $modifiers = is_array($line['modifiers'] ?? null)
+                ? $line['modifiers']
+                : (json_decode((string)($line['modifiers_json'] ?? '[]'), true) ?: []);
+            $perItemAddons = array_sum(array_map(static function ($modifier) {
+                return max(0, (float)($modifier['price'] ?? 0));
+            }, is_array($modifiers) ? $modifiers : []));
+            $addonTotal += $perItemAddons * max(0, (int)$line['quantity']);
+        }
+        return max(0.0, $bundleGross - (max(0.0, (float)($promotion['discount_value'] ?? 0)) * $groups + $addonTotal));
+    }
+
+    if (!$rewardIds || array_intersect($buyIds, $rewardIds)) return 0.0;
+    // Eligible products are alternatives within one offer, not separate group counters.
+    $groups = intdiv($countFor($buyIds, isset($promotion['id']) ? (int)$promotion['id'] : null), $buyQuantity);
+    if ($groups < 1) return 0.0;
+
+    $freeQuantity = max(1, (int)($promotion['analysis_get_quantity'] ?? $promotion['get_quantity'] ?? 1)) * $groups;
+    $rewardPrices = $unitPricesFor($rewardIds, isset($promotion['id']) ? (int)$promotion['id'] : null);
+    if (count($rewardPrices) < $freeQuantity) return 0.0;
+    return array_sum(array_slice($rewardPrices, 0, $freeQuantity));
+}
+
+function calculateProductPromotionFreeQuantities(array $promotion, array $lines, float $discountLimit): array {
+    $readIds = static function ($value): array {
+        if ($value === null || $value === '') return [];
+        return array_values(array_unique(array_filter(array_map('intval', explode(',', (string)$value)), static function ($id) {
+            return $id > 0;
+        })));
+    };
+    $buyIds = $readIds($promotion['analysis_product_ids'] ?? null);
+    $rewardIds = $readIds($promotion['analysis_reward_product_ids'] ?? null);
+    $type = (string)($promotion['promotion_type'] ?? '');
+    if (!$buyIds || !$rewardIds || !in_array($type, ['bogo', 'buy_x_get_y'], true)
+        || array_intersect($buyIds, $rewardIds)) {
+        return [];
+    }
+
+    $buyQuantity = max(1, (int)($promotion['analysis_buy_quantity'] ?? $promotion['buy_quantity'] ?? 1));
+    $getQuantity = max(1, (int)($promotion['analysis_get_quantity'] ?? $promotion['get_quantity'] ?? 1));
+    $buyQuantityTotal = 0;
+    $taggedBuyLinesExist = !empty($promotion['id']) && array_filter($lines, static function ($line) use ($buyIds, $promotion) {
+        return in_array((int)$line['product_id'], $buyIds, true)
+            && (int)($line['promotion_id'] ?? 0) === (int)$promotion['id'];
+    });
+    foreach ($lines as $line) {
+        if (in_array((int)$line['product_id'], $buyIds, true)
+            && (!$taggedBuyLinesExist || (int)($line['promotion_id'] ?? 0) === (int)$promotion['id'])) {
+            $buyQuantityTotal += max(0, (int)$line['quantity']);
+        }
+    }
+    $groups = intdiv($buyQuantityTotal, $buyQuantity);
+    $remainingFreeQuantity = $groups * $getQuantity;
+    if ($remainingFreeQuantity < 1) return [];
+
+    $availableRewardQuantity = 0;
+    $rewardCandidates = [];
+    $taggedRewardsExist = !empty($promotion['id']) && array_filter($lines, static function ($line) use ($rewardIds, $promotion) {
+        return in_array((int)$line['product_id'], $rewardIds, true)
+            && (int)($line['promotion_id'] ?? 0) === (int)$promotion['id'];
+    });
+    foreach ($lines as $line) {
+        if (!in_array((int)$line['product_id'], $rewardIds, true)) continue;
+        if ($taggedRewardsExist && (int)($line['promotion_id'] ?? 0) !== (int)$promotion['id']) continue;
+        $quantity = max(0, (int)$line['quantity']);
+        if ($quantity < 1) continue;
+        $availableRewardQuantity += $quantity;
+        $lineSubtotal = max(0, (float)$line['subtotal'] - (float)($line['promotion_discount'] ?? 0));
+        $rewardCandidates[] = [
+            'item_id' => (int)($line['item_id'] ?? 0),
+            'quantity' => $quantity,
+            'unit_price' => $lineSubtotal / $quantity,
+        ];
+    }
+    if ($availableRewardQuantity < $remainingFreeQuantity) return [];
+
+    usort($rewardCandidates, static function ($a, $b) {
+        return $b['unit_price'] <=> $a['unit_price'];
+    });
+    $freeQuantities = [];
+    $discountUsed = 0.0;
+    foreach ($rewardCandidates as $candidate) {
+        if ($remainingFreeQuantity < 1) break;
+        $unitPrice = $candidate['unit_price'];
+        $affordableQuantity = $unitPrice <= 0
+            ? $candidate['quantity']
+            : max(0, (int)floor(($discountLimit - $discountUsed + 0.009) / $unitPrice));
+        $freeQuantity = min($remainingFreeQuantity, $candidate['quantity'], $affordableQuantity);
+        if ($freeQuantity < 1) continue;
+
+        $itemId = $candidate['item_id'];
+        if ($itemId > 0) {
+            $freeQuantities[$itemId] = ($freeQuantities[$itemId] ?? 0) + $freeQuantity;
+        }
+        $discountUsed += $unitPrice * $freeQuantity;
+        $remainingFreeQuantity -= $freeQuantity;
+    }
+
+    return $freeQuantities;
+}
+
+function getOrderBillPresentation(array $order, array $items, ?array $promotion): array {
+    $readIds = static function ($value): array {
+        if ($value === null || $value === '') return [];
+        return array_values(array_unique(array_filter(array_map('intval', explode(',', (string)$value)), static function ($id) {
+            return $id > 0;
+        })));
+    };
+
+    $combo = null;
+    $comboQuantities = [];
+    if (($promotion['promotion_type'] ?? '') === 'combo') {
+        $buyIds = $readIds($promotion['analysis_product_ids'] ?? null);
+        $secondIds = $readIds($promotion['second_product_ids'] ?? null);
+        $buyQuantity = max(1, (int)($promotion['analysis_buy_quantity'] ?? $promotion['buy_quantity'] ?? 1));
+        $secondBuyQuantity = max(1, (int)($promotion['second_buy_quantity'] ?? 1));
+        if ($buyIds && $secondIds && !array_intersect($buyIds, $secondIds)) {
+            $countFor = static function (array $ids) use ($items): int {
+                $count = 0;
+                foreach ($items as $item) {
+                    if (in_array((int)$item['product_id'], $ids, true)) {
+                        $count += max(0, (int)$item['quantity']);
+                    }
+                }
+                return $count;
+            };
+            $groups = min(
+                intdiv($countFor($buyIds), $buyQuantity),
+                intdiv($countFor($secondIds), $secondBuyQuantity)
+            );
+            if ($groups > 0) {
+                $allocate = static function (array $ids, int $needed) use ($items, &$comboQuantities): ?array {
+                    $candidates = [];
+                    foreach ($items as $index => $item) {
+                        $quantity = max(0, (int)$item['quantity']);
+                        if ($quantity < 1 || !in_array((int)$item['product_id'], $ids, true)) continue;
+                        $unitPrice = max(
+                            0,
+                            (float)$item['subtotal'] - (float)($item['promotion_discount'] ?? 0)
+                        ) / $quantity;
+                        $candidates[] = ['index' => $index, 'quantity' => $quantity, 'unit_price' => $unitPrice];
+                    }
+                    usort($candidates, static function ($a, $b) {
+                        return $b['unit_price'] <=> $a['unit_price'];
+                    });
+
+                    $included = [];
+                    $includedValue = 0.0;
+                    foreach ($candidates as $candidate) {
+                        if ($needed < 1) break;
+                        $quantity = min($needed, $candidate['quantity']);
+                        $included[$candidate['index']] = $quantity;
+                        $comboQuantities[$candidate['index']] = ($comboQuantities[$candidate['index']] ?? 0) + $quantity;
+                        $includedValue += $candidate['unit_price'] * $quantity;
+                        $needed -= $quantity;
+                    }
+                    return $needed === 0 ? ['quantities' => $included, 'value' => $includedValue] : null;
+                };
+
+                $first = $allocate($buyIds, $buyQuantity * $groups);
+                $second = $allocate($secondIds, $secondBuyQuantity * $groups);
+                if ($first !== null && $second !== null) {
+                    $contents = [];
+                    foreach ([$first['quantities'], $second['quantities']] as $includedItems) {
+                        foreach ($includedItems as $index => $quantity) {
+                            $item = $items[$index];
+                            $label = (string)$item['product_name'];
+                            if (!empty($item['variant_name'])) {
+                                $label .= ' (' . $item['variant_name'] . ')';
+                            }
+                            $contents[$label] = ($contents[$label] ?? 0) + $quantity;
+                        }
+                    }
+                    $itemPromotionDiscount = array_sum(array_map(static function ($item) {
+                        return max(0, (float)($item['promotion_discount'] ?? 0));
+                    }, $items));
+                    $orderPromotionDiscount = max(
+                        $itemPromotionDiscount,
+                        (float)($order['promotion_discount'] ?? 0)
+                    );
+                    if (!empty($order['promotion_breakdown'])) {
+                        $savedBreakdown = json_decode((string)$order['promotion_breakdown'], true);
+                        $bundleSavings = is_array($savedBreakdown)
+                            ? array_sum(array_map(static function ($savedPromotion) {
+                                return ($savedPromotion['type'] ?? '') === 'combo'
+                                    ? max(0, (float)($savedPromotion['discount'] ?? 0))
+                                    : 0;
+                            }, $savedBreakdown))
+                            : 0;
+                    } else {
+                        $bundleSavings = max(0, $orderPromotionDiscount - $itemPromotionDiscount);
+                    }
+                    $comboGross = $first['value'] + $second['value'];
+                    $bundleTotal = max(0, $comboGross - min($comboGross, $bundleSavings));
+                    $combo = [
+                        'name' => (string)($promotion['name'] ?? 'Combo Meal'),
+                        'quantity' => $groups,
+                        'total' => $bundleTotal,
+                        'contents' => $contents
+                    ];
+                } else {
+                    $comboQuantities = [];
+                }
+            }
+        }
+    }
+
+    $itemPromotionDiscount = array_sum(array_map(static function ($item) {
+        return max(0, (float)($item['promotion_discount'] ?? 0));
+    }, $items));
+    $orderPromotionDiscount = max(
+        $itemPromotionDiscount,
+        (float)($order['promotion_discount'] ?? 0)
+    );
+    $orderLevelPromotionDiscount = max(0, $orderPromotionDiscount - $itemPromotionDiscount);
+    $presentationItems = [];
+    $eligibleForOrderPromotion = 0.0;
+    foreach ($items as $index => $item) {
+        $quantity = max(0, (int)$item['quantity']);
+        $freeQuantity = min($quantity, max(0, (int)($item['promotion_free_quantity'] ?? 0)));
+        $comboQuantity = min(
+            max(0, $quantity - $freeQuantity),
+            max(0, (int)($comboQuantities[$index] ?? 0))
+        );
+        $billQuantity = max(0, $quantity - $freeQuantity - $comboQuantity);
+        $unitSubtotal = $quantity > 0
+            ? max(0, (float)$item['subtotal'] - (float)($item['promotion_discount'] ?? 0)) / $quantity
+            : 0;
+        $billSubtotal = $unitSubtotal * $billQuantity;
+        $presentationItems[] = [
+            'item' => $item,
+            'quantity' => $billQuantity,
+            'subtotal' => $billSubtotal,
+            'free_quantity' => $freeQuantity,
+            'combo_quantity' => $comboQuantity
+        ];
+        if ((float)($item['promotion_discount'] ?? 0) <= 0) {
+            $eligibleForOrderPromotion += $billSubtotal;
+        }
+    }
+
+    // New orders list every configured offer set below by its saved promotion
+    // name, so do not also render the legacy single-combo summary row.
+    if (!empty($order['promotion_breakdown'])) {
+        $combo = null;
+        $comboQuantities = [];
+    }
+
+    $promotionType = (string)($promotion['promotion_type'] ?? '');
+    $hasSavedPromotionBreakdown = !empty($order['promotion_breakdown']);
+    $hasSeparateOrderPromotion = !$hasSavedPromotionBreakdown
+        && $promotionType !== 'combo'
+        && !in_array($promotionType, ['bogo', 'buy_x_get_y'], true);
+    if ($hasSeparateOrderPromotion && $eligibleForOrderPromotion > 0 && $orderLevelPromotionDiscount > 0) {
+        foreach ($presentationItems as &$presentationItem) {
+            $item = $presentationItem['item'];
+            if ((float)($item['promotion_discount'] ?? 0) > 0 || $presentationItem['subtotal'] <= 0) continue;
+            $allocatedDiscount = $orderLevelPromotionDiscount
+                * $presentationItem['subtotal'] / $eligibleForOrderPromotion;
+            $presentationItem['subtotal'] = max(0, $presentationItem['subtotal'] - $allocatedDiscount);
+        }
+        unset($presentationItem);
+    }
+
+    $displaySubtotal = array_sum(array_column($presentationItems, 'subtotal')) + (float)($combo['total'] ?? 0);
+    $normalDiscount = max(0.0, (float)($order['normal_discount'] ?? 0));
+    if ($normalDiscount <= 0) {
+        $normalDiscount = max(0.0, (float)($order['discount_amount'] ?? 0) - $orderPromotionDiscount);
+    }
+
+    return [
+        'items' => $presentationItems,
+        'combo' => $combo,
+        'subtotal' => $displaySubtotal,
+        'normal_discount' => $normalDiscount
+    ];
 }
 
 function getPaymentMethodLabel(string $method): string {
@@ -442,6 +822,9 @@ function ensureOrderDiscountSchema(): void {
             if (!in_array($column, $itemExisting, true)) {
                 db()->query("ALTER TABLE order_items ADD COLUMN `$column` DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER subtotal");
             }
+        }
+        if (!in_array('promotion_free_quantity', $itemExisting, true)) {
+            db()->query("ALTER TABLE order_items ADD COLUMN promotion_free_quantity INT NOT NULL DEFAULT 0 AFTER normal_discount");
         }
         db()->query(
             "CREATE TABLE IF NOT EXISTS product_discount_history (
