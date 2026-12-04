@@ -71,6 +71,7 @@ CREATE TABLE `products` (
   `stock_quantity` INT NOT NULL DEFAULT 100,
   `alert_quantity` INT NOT NULL DEFAULT 15,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+  `website_status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
