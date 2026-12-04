@@ -22,7 +22,7 @@ $paymentCustomers = db()->fetchAll(
      LIMIT 100"
 );
 $statusFilter = $_SERVER['REQUEST_METHOD'] === 'POST' ? ($_POST['status'] ?? 'all') : ($_GET['status'] ?? 'all');
-if (!in_array($statusFilter, ['all', 'pending', 'completed', 'cancelled'], true)) {
+if (!in_array($statusFilter, ['all', 'paid', 'unpaid', 'refunded', 'partially_refunded'], true)) {
     $statusFilter = 'all';
 }
 $statusRedirect = $statusFilter === 'all' ? '' : '?status=' . rawurlencode($statusFilter);
@@ -534,7 +534,7 @@ if ($payFilter !== 'all') {
     $params[':p'] = $payFilter;
 }
 if ($statusFilter !== 'all') {
-    $sql .= " AND o.order_status = :status";
+    $sql .= " AND o.payment_status = :status";
     $params[':status'] = $statusFilter;
 }
 if (!empty($search)) {
@@ -560,8 +560,11 @@ $summarySql = "SELECT COUNT(o.id) as total_count,
                FROM orders o
                LEFT JOIN customers c ON o.customer_id = c.id
                WHERE DATE(o.created_at) BETWEEN :summary_start_date AND :summary_end_date
-                 AND o.payment_status IN ('paid', 'partially_refunded') AND o.order_status != 'cancelled'";
+                 AND o.order_status != 'cancelled'";
 $summaryParams = [':summary_start_date' => $startDate, ':summary_end_date' => $endDate];
+if ($statusFilter === 'all') {
+    $summarySql .= " AND o.payment_status IN ('paid', 'partially_refunded')";
+}
 if ($isCashier) {
     $summarySql .= " AND o.user_id = :summary_user_id";
     $summaryParams[':summary_user_id'] = $currentUser['id'];
@@ -578,7 +581,7 @@ if ($payFilter !== 'all') {
     $summaryParams[':summary_payment'] = $payFilter;
 }
 if ($statusFilter !== 'all') {
-    $summarySql .= " AND o.order_status = :summary_status";
+    $summarySql .= " AND o.payment_status = :summary_status";
     $summaryParams[':summary_status'] = $statusFilter;
 }
 if (!empty($search)) {
@@ -640,12 +643,13 @@ require_once __DIR__ . '/includes/sidebar.php';
                     </select>
                 </div>
                 <div>
-                    <label class="block font-bold text-stone-300 mb-1">Order Status</label>
+                    <label class="block font-bold text-stone-300 mb-1">Payment Status</label>
                     <select name="status" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-white">
-                        <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Statuses</option>
-                        <option value="pending" <?= $statusFilter === 'pending' ? 'selected' : '' ?>>Pending</option>
-                        <option value="completed" <?= $statusFilter === 'completed' ? 'selected' : '' ?>>Completed</option>
-                        <option value="cancelled" <?= $statusFilter === 'cancelled' ? 'selected' : '' ?>>Cancelled</option>
+                        <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Payment Statuses</option>
+                        <option value="paid" <?= $statusFilter === 'paid' ? 'selected' : '' ?>>Paid</option>
+                        <option value="unpaid" <?= $statusFilter === 'unpaid' ? 'selected' : '' ?>>Unpaid</option>
+                        <option value="partially_refunded" <?= $statusFilter === 'partially_refunded' ? 'selected' : '' ?>>Partially Refunded</option>
+                        <option value="refunded" <?= $statusFilter === 'refunded' ? 'selected' : '' ?>>Refunded</option>
                     </select>
                 </div>
                 <?php if (!$isCashier): ?>
@@ -696,9 +700,14 @@ require_once __DIR__ . '/includes/sidebar.php';
                 </div>
                 <div data-order-summary-value aria-hidden="true" class="text-lg font-black text-white mt-0.5 select-none blur-sm transition-all"><?= (int)($dailySummary['total_count'] ?? 0) ?></div>
             </div>
-            <div class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
-                <span class="text-[10px] font-bold text-stone-400 uppercase">Discounts Given</span>
-                <div class="text-lg font-black text-rose-400 mt-0.5">-<?= $currency ?> <?= number_format($dailySummary['total_discount'] ?? 0, 2) ?></div>
+            <div data-order-summary-card class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-bold text-stone-400 uppercase">Discounts Given</span>
+                    <button type="button" data-order-summary-toggle data-label="Discounts Given" aria-label="Show Discounts Given" title="Show Discounts Given" aria-pressed="false" class="inline-flex items-center justify-center rounded-lg p-1 text-stone-400 transition hover:bg-stone-800 hover:text-white">
+                        <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <div data-order-summary-value aria-hidden="true" class="text-lg font-black text-rose-400 mt-0.5 select-none blur-sm transition-all">-<?= $currency ?> <?= number_format($dailySummary['total_discount'] ?? 0, 2) ?></div>
             </div>
             <div data-order-summary-card class="bg-stone-900 border border-stone-800 p-4 rounded-2xl">
                 <div class="flex items-center justify-between gap-2">

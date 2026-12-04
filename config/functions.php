@@ -171,6 +171,17 @@ function ensureProductDiscountSchema(): void {
     }
 }
 
+function ensureProductWebsiteStatusSchema(): void {
+    static $checked = false;
+    if ($checked) return;
+
+    if (!db()->fetchOne("SHOW COLUMNS FROM products LIKE 'website_status'")) {
+        db()->query("ALTER TABLE products ADD COLUMN website_status ENUM('active', 'inactive') NOT NULL DEFAULT 'active' AFTER status");
+    }
+
+    $checked = true;
+}
+
 function ensureModifierCategorySchema(): void {
     static $checked = false;
     if ($checked) return;

@@ -10,7 +10,7 @@ $currentUser = currentUser();
 $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? 'Rs.';
 $statusFilter = $_GET['status'] ?? 'all';
-if (!in_array($statusFilter, ['all', 'pending', 'completed', 'cancelled'], true)) {
+if (!in_array($statusFilter, ['all', 'paid', 'unpaid', 'refunded', 'partially_refunded'], true)) {
     $statusFilter = 'all';
 }
 $ordersUrl = BASE_URL . '/orders.php' . ($statusFilter !== 'all' ? '?status=' . rawurlencode($statusFilter) : '');
