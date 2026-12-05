@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS `product_discount_history`;
 DROP TABLE IF EXISTS `order_items`;
 DROP TABLE IF EXISTS `orders`;
 DROP TABLE IF EXISTS `held_orders`;
+DROP TABLE IF EXISTS `product_images`;
 DROP TABLE IF EXISTS `product_variants`;
 DROP TABLE IF EXISTS `products`;
 DROP TABLE IF EXISTS `modifiers`;
@@ -30,7 +31,7 @@ CREATE TABLE `users` (
   `username` VARCHAR(50) NOT NULL UNIQUE,
   `email` VARCHAR(100) NOT NULL,
   `password` VARCHAR(255) NOT NULL,
-  `role` ENUM('admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
+  `role` ENUM('super_admin', 'admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
   `phone` VARCHAR(20) NULL,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -130,6 +131,14 @@ INSERT INTO `products` (`id`, `category_id`, `name`, `code`, `description`, `pri
 (22, 7, 'Acai Berry & Banana Smoothie', 'SMO-ACA-01', 'Acai blended with banana, chia seeds & coconut water.', 1450.00, 480.00, 'acaismoothie.jpg', 1, 80, 15, 'active'),
 (23, 7, 'Mango Passion Fruit Cooler', 'SMO-MAN-02', 'Fresh mango pulp, passionfruit puree, soda & mint.', 1150.00, 320.00, 'mangocooler.jpg', 1, 95, 15, 'active'),
 (24, 8, 'The Hide Out Signature Beans (250g)', 'RET-SIG-01', 'Whole bean blend with notes of dark chocolate & orange.', 3800.00, 1800.00, 'beans250g.jpg', 1, 50, 10, 'active');
+
+CREATE TABLE `product_images` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `product_id` INT NOT NULL UNIQUE,
+  `image_path` VARCHAR(255) NOT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT `fk_product_images_product` FOREIGN KEY (`product_id`) REFERENCES `products`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Product Variants
 CREATE TABLE `product_variants` (

@@ -5,6 +5,10 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/database.php';
 
+if (!defined('ROLE_SUPER_ADMIN')) {
+    define('ROLE_SUPER_ADMIN', 'super_admin');
+}
+
 function e(?string $string): string {
     return htmlspecialchars($string ?? '', ENT_QUOTES, 'UTF-8');
 }
@@ -54,6 +58,9 @@ function hasRole($roles): bool {
     $userRole = $_SESSION['user_role'] ?? '';
     if (is_string($roles)) {
         $roles = [$roles];
+    }
+    if ($userRole === ROLE_SUPER_ADMIN && in_array(ROLE_ADMIN, $roles, true)) {
+        return true;
     }
     return in_array($userRole, $roles, true);
 }
@@ -326,6 +333,41 @@ function ensureUserUsernameSchema(): void {
     } catch (Exception $e) {
         // The schema files remain the source of truth for fresh installations.
     }
+}
+
+function ensureUserSuperAdminRoleSchema(): void {
+    static $checked = false;
+    if ($checked) return;
+
+    $roleColumn = db()->fetchOne("SHOW COLUMNS FROM users LIKE 'role'");
+    if (!$roleColumn) {
+        throw new RuntimeException('The users table does not have a role column.');
+    }
+    if (strpos((string)$roleColumn['Type'], "'super_admin'") === false) {
+        db()->query(
+            "ALTER TABLE users MODIFY role ENUM('super_admin', 'admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier'"
+        );
+    }
+
+    $checked = true;
+}
+
+function ensureProductImagesSchema(): void {
+    static $checked = false;
+    if ($checked) return;
+
+    db()->query(
+        "CREATE TABLE IF NOT EXISTS product_images (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            product_id INT NOT NULL UNIQUE,
+            image_path VARCHAR(255) NOT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_product_images_product FOREIGN KEY (product_id)
+                REFERENCES products(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    );
+
+    $checked = true;
 }
 
 function ensurePromotionsSchema(): void {

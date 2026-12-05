@@ -13,8 +13,7 @@ foreach ($order['items'] as $item) {
     $key = implode('|', [
         (int)($item['product_id'] ?? 0),
         (string)($item['variant_name'] ?? ''),
-        (string)($item['modifiers_json'] ?? '[]'),
-        (string)($item['notes'] ?? '')
+        (string)($item['modifiers_json'] ?? '[]')
     ]);
     if (!isset($kitchenItems[$key])) {
         $kitchenItems[$key] = $item;
@@ -50,6 +49,11 @@ foreach ($order['items'] as $item) {
     </div>
 
     <div class="receipt-divider"></div>
+    <?php if (!empty($order['notes'])): ?>
+        <div class="mb-2 rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-bold italic text-rose-800">
+            Kitchen notes: <?= e($order['notes']) ?>
+        </div>
+    <?php endif; ?>
 
     <!-- Items Table -->
     <table class="w-full text-sm text-left my-1">

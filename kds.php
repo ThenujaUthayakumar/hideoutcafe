@@ -39,8 +39,7 @@ if (!empty($orderIds)) {
         $key = implode('|', [
             (int)($it['product_id'] ?? 0),
             (string)($it['variant_name'] ?? ''),
-            (string)($it['modifiers_json'] ?? '[]'),
-            (string)($it['notes'] ?? '')
+            (string)($it['modifiers_json'] ?? '[]')
         ]);
         $orderId = (int)$it['order_id'];
         if (!isset($itemsByOrder[$orderId][$key])) {
@@ -113,6 +112,11 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     </span>
                                 <?php endif; ?>
                             </div>
+                            <?php if (!empty($ord['notes'])): ?>
+                                <p class="mt-2 rounded-lg border border-rose-800 bg-rose-950/60 p-2 text-xs font-bold italic text-rose-200">
+                                    <i class="fa-solid fa-bell mr-1"></i>Kitchen notes: <?= e($ord['notes']) ?>
+                                </p>
+                            <?php endif; ?>
                         </div>
 
                         <div class="p-4 flex-1 overflow-y-auto space-y-3 max-h-64">
@@ -138,9 +142,6 @@ require_once __DIR__ . '/includes/sidebar.php';
                                             }
                                             echo '</div>';
                                         }
-                                    }
-                                    if (!empty($it['notes'])) {
-                                        echo '<p class="text-[11px] text-rose-400 font-bold italic ml-8 mt-0.5"><i class="fa-solid fa-bell mr-1"></i>' . e($it['notes']) . '</p>';
                                     }
                                     ?>
                                 </div>

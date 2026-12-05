@@ -49,6 +49,12 @@ $page = basename($_SERVER['PHP_SELF'], '.php');
                     <i class="fa-solid fa-cubes text-sm w-5 <?= $page === 'products' ? 'text-white' : 'text-stone-500' ?>"></i>
                     <span>Products / Menu</span>
                 </a>
+                <?php if (hasRole(ROLE_SUPER_ADMIN)): ?>
+                <a href="<?= BASE_URL ?>/product_images.php" class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition <?= $page === 'product_images' ? 'bg-red-600 text-white shadow-lg shadow-red-900/30' : 'text-stone-400 hover:bg-stone-900 hover:text-white' ?>">
+                    <i class="fa-solid fa-images text-sm w-5 <?= $page === 'product_images' ? 'text-white' : 'text-stone-500' ?>"></i>
+                    <span>Product Images</span>
+                </a>
+                <?php endif; ?>
 
                 <a href="<?= BASE_URL ?>/categories.php" class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition <?= $page === 'categories' ? 'bg-red-600 text-white shadow-lg shadow-red-900/30' : 'text-stone-400 hover:bg-stone-900 hover:text-white' ?>">
                     <i class="fa-solid fa-tags text-sm w-5 <?= $page === 'categories' ? 'text-white' : 'text-stone-500' ?>"></i>
