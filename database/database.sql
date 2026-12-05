@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS `product_discount_history`;
 DROP TABLE IF EXISTS `order_items`;
 DROP TABLE IF EXISTS `orders`;
 DROP TABLE IF EXISTS `held_orders`;
+DROP TABLE IF EXISTS `product_images`;
 DROP TABLE IF EXISTS `product_variants`;
 DROP TABLE IF EXISTS `products`;
 DROP TABLE IF EXISTS `modifiers`;
@@ -30,7 +31,7 @@ CREATE TABLE `users` (
   `username` VARCHAR(50) NOT NULL UNIQUE,
   `email` VARCHAR(100) NOT NULL,
   `password` VARCHAR(255) NOT NULL,
-  `role` ENUM('admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
+  `role` ENUM('super_admin', 'admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
   `phone` VARCHAR(20) NULL,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -73,7 +74,8 @@ CREATE TABLE `categories` (
   `slug` VARCHAR(100) NOT NULL UNIQUE,
   `icon` VARCHAR(50) DEFAULT 'fa-mug-hot',
   `sort_order` INT DEFAULT 0,
-  `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active'
+  `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+  `website_status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT INTO `categories` (`id`, `name`, `slug`, `icon`, `sort_order`, `status`) VALUES
@@ -100,6 +102,7 @@ CREATE TABLE `products` (
   `stock_quantity` INT NOT NULL DEFAULT 100,
   `alert_quantity` INT NOT NULL DEFAULT 15,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+  `website_status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -128,6 +131,14 @@ INSERT INTO `products` (`id`, `category_id`, `name`, `code`, `description`, `pri
 (22, 7, 'Acai Berry & Banana Smoothie', 'SMO-ACA-01', 'Acai blended with banana, chia seeds & coconut water.', 1450.00, 480.00, 'acaismoothie.jpg', 1, 80, 15, 'active'),
 (23, 7, 'Mango Passion Fruit Cooler', 'SMO-MAN-02', 'Fresh mango pulp, passionfruit puree, soda & mint.', 1150.00, 320.00, 'mangocooler.jpg', 1, 95, 15, 'active'),
 (24, 8, 'The Hide Out Signature Beans (250g)', 'RET-SIG-01', 'Whole bean blend with notes of dark chocolate & orange.', 3800.00, 1800.00, 'beans250g.jpg', 1, 50, 10, 'active');
+
+CREATE TABLE `product_images` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `product_id` INT NOT NULL UNIQUE,
+  `image_path` VARCHAR(255) NOT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT `fk_product_images_product` FOREIGN KEY (`product_id`) REFERENCES `products`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Product Variants
 CREATE TABLE `product_variants` (
@@ -165,10 +176,13 @@ INSERT INTO `product_variants` (`product_id`, `variant_name`, `extra_price`) VAL
 -- Modifiers
 CREATE TABLE `modifiers` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `product_category_id` INT NULL DEFAULT NULL,
   `name` VARCHAR(100) NOT NULL,
   `category` VARCHAR(50) NOT NULL DEFAULT 'General',
   `price` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active'
+  `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+  KEY `idx_modifiers_product_category_id` (`product_category_id`),
+  CONSTRAINT `fk_modifiers_product_category` FOREIGN KEY (`product_category_id`) REFERENCES `categories`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT INTO `modifiers` (`name`, `category`, `price`, `status`) VALUES
@@ -264,6 +278,7 @@ CREATE TABLE `orders` (
   `order_type` ENUM('dine_in', 'takeaway', 'delivery') NOT NULL DEFAULT 'dine_in',
   `table_id` INT NULL,
   `customer_id` INT NULL,
+  `promotion_id` INT NULL,
   `user_id` INT NOT NULL,
   `subtotal` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `discount_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
@@ -274,12 +289,14 @@ CREATE TABLE `orders` (
   `service_charge` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `grand_total` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `paid_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `refund_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `refund_reason` TEXT NULL,
   `change_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `payment_method` ENUM('cash', 'card', 'upi', 'split') NOT NULL DEFAULT 'cash',
-  `payment_status` ENUM('paid', 'unpaid', 'refunded') NOT NULL DEFAULT 'paid',
+  `payment_status` ENUM('paid', 'unpaid', 'refunded', 'partially_refunded') NOT NULL DEFAULT 'paid',
   `order_status` ENUM('pending', 'preparing', 'ready', 'completed', 'cancelled') NOT NULL DEFAULT 'completed',
   `notes` TEXT NULL,
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (`table_id`) REFERENCES `tables`(`id`) ON DELETE SET NULL,
   FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE SET NULL,
   FOREIGN KEY (`user_id`) REFERENCES `users`(`id`)
@@ -297,6 +314,7 @@ CREATE TABLE `order_items` (
   `subtotal` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `promotion_discount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `normal_discount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `promotion_free_quantity` INT NOT NULL DEFAULT 0,
   `modifiers_json` TEXT NULL,
   `notes` VARCHAR(255) NULL,
   FOREIGN KEY (`order_id`) REFERENCES `orders`(`id`) ON DELETE CASCADE,
@@ -324,13 +342,20 @@ CREATE TABLE `promotions` (
   `discount_value` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `buy_quantity` INT NOT NULL DEFAULT 1,
   `get_quantity` INT NOT NULL DEFAULT 1,
+  `analysis_category_ids` TEXT NULL,
+  `analysis_product_ids` TEXT NULL,
+  `analysis_reward_product_ids` TEXT NULL,
+  `analysis_buy_quantity` INT NOT NULL DEFAULT 1,
+  `analysis_get_quantity` INT NOT NULL DEFAULT 1,
+  `second_product_ids` TEXT NULL,
+  `second_buy_quantity` INT NOT NULL DEFAULT 1,
   `minimum_spend` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `minimum_points` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `day_of_week` TINYINT NULL,
   `start_at` DATETIME NULL,
   `end_at` DATETIME NULL,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Held Orders

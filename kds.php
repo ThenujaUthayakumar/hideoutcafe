@@ -35,7 +35,20 @@ if (!empty($orderIds)) {
     $stmt->execute($orderIds);
     $items = $stmt->fetchAll();
     foreach ($items as $it) {
-        $itemsByOrder[$it['order_id']][] = $it;
+        $itemQuantity = max(0, (int)($it['quantity'] ?? 0));
+        $key = implode('|', [
+            (int)($it['product_id'] ?? 0),
+            (string)($it['variant_name'] ?? ''),
+            (string)($it['modifiers_json'] ?? '[]')
+        ]);
+        $orderId = (int)$it['order_id'];
+        if (!isset($itemsByOrder[$orderId][$key])) {
+            $itemsByOrder[$orderId][$key] = $it;
+            $itemsByOrder[$orderId][$key]['quantity'] = 0;
+            $itemsByOrder[$orderId][$key]['promotion_free_quantity'] = 0;
+        }
+        $itemsByOrder[$orderId][$key]['quantity'] += $itemQuantity;
+        $itemsByOrder[$orderId][$key]['promotion_free_quantity'] += max(0, (int)($it['promotion_free_quantity'] ?? 0));
     }
 }
 
@@ -90,6 +103,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     <?= $minutesAgo ?>m ago
                                 </span>
                             </div>
+                            <p class="mt-1 text-[10px] text-stone-500"><?= date('d-M-Y h:i A', strtotime($ord['created_at'])) ?></p>
                             <div class="mt-2 flex items-center justify-between">
                                 <span class="font-extrabold text-sm text-white uppercase"><?= e(str_replace('_', ' ', $ord['order_type'])) ?></span>
                                 <?php if (!empty($ord['table_name'])): ?>
@@ -98,15 +112,22 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     </span>
                                 <?php endif; ?>
                             </div>
+                            <?php if (!empty($ord['notes'])): ?>
+                                <p class="mt-2 rounded-lg border border-rose-800 bg-rose-950/60 p-2 text-xs font-bold italic text-rose-200">
+                                    <i class="fa-solid fa-bell mr-1"></i>Kitchen notes: <?= e($ord['notes']) ?>
+                                </p>
+                            <?php endif; ?>
                         </div>
 
                         <div class="p-4 flex-1 overflow-y-auto space-y-3 max-h-64">
                             <?php foreach ($items as $it): ?>
+                            <?php $freeQuantity = min((int)$it['quantity'], max(0, (int)($it['promotion_free_quantity'] ?? 0))); ?>
                             <div class="flex items-start justify-between border-b border-stone-800/80 pb-2.5 last:border-0">
                                 <div class="flex-1 pr-2">
                                     <div class="flex items-center gap-2">
                                         <span class="w-6 h-6 rounded-lg bg-red-600 text-white font-black text-xs flex items-center justify-center flex-shrink-0"><?= (int)$it['quantity'] ?>x</span>
                                         <span class="font-extrabold text-white text-xs"><?= e($it['product_name']) ?></span>
+                                        <?php if ($freeQuantity > 0): ?><span class="rounded bg-emerald-950 px-1.5 py-0.5 text-[9px] font-black text-emerald-300"><?= $freeQuantity ?> FREE</span><?php endif; ?>
                                     </div>
                                     <?php if (!empty($it['variant_name'])): ?>
                                         <span class="block text-[11px] text-stone-400 font-semibold ml-8"><?= e($it['variant_name']) ?></span>
@@ -121,9 +142,6 @@ require_once __DIR__ . '/includes/sidebar.php';
                                             }
                                             echo '</div>';
                                         }
-                                    }
-                                    if (!empty($it['notes'])) {
-                                        echo '<p class="text-[11px] text-rose-400 font-bold italic ml-8 mt-0.5"><i class="fa-solid fa-bell mr-1"></i>' . e($it['notes']) . '</p>';
                                     }
                                     ?>
                                 </div>

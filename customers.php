@@ -33,7 +33,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $cid = !empty($_POST['customer_id']) ? (int)$_POST['customer_id'] : null;
         $name = sanitize($_POST['name']);
         $phone = sanitize($_POST['phone']);
-        $dob = !empty($_POST['dob']) ? sanitize($_POST['dob']) : null;
+        try {
+            $dob = normalizeCustomerDob($_POST['dob'] ?? '');
+        } catch (InvalidArgumentException $e) {
+            setFlash('error', $e->getMessage());
+            header("Location: " . BASE_URL . "/customers.php");
+            exit;
+        }
         $address = sanitize($_POST['address'] ?? '');
         $notes = sanitize($_POST['notes'] ?? '');
 
@@ -65,28 +71,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+
 $query = trim($_GET['q'] ?? '');
 $perPage = 10;
 $page = max(1, (int)($_GET['page'] ?? 1));
-$sql = "SELECT c.*, COUNT(o.id) as order_count 
-        FROM customers c 
-        LEFT JOIN orders o ON c.id = o.customer_id 
-        WHERE 1=1";
+
 $params = [];
 
+$whereSql = " WHERE 1=1";
+
 if (!empty($query)) {
-    $sql .= " AND (c.name LIKE :q1 OR c.phone LIKE :q2 OR c.dob LIKE :q3)";
+    $whereSql .= " AND (
+        c.name LIKE :q1
+        OR c.phone LIKE :q2
+        OR c.dob LIKE :q3
+    )";
+
     $params[':q1'] = "%$query%";
     $params[':q2'] = "%$query%";
     $params[':q3'] = "%$query%";
 }
-$sql .= " GROUP BY c.id ORDER BY c.id DESC";
 
-$countRow = db()->fetchOne("SELECT COUNT(*) AS total FROM ($sql) filtered_customers", $params);
+// Count customers without joining orders
+$countSql = "
+    SELECT COUNT(*) AS total
+    FROM customers c
+    $whereSql
+";
+
+$countRow = db()->fetchOne($countSql, $params);
+
 $totalCustomers = (int)($countRow['total'] ?? 0);
+
 $totalPages = max(1, (int)ceil($totalCustomers / $perPage));
 $page = min($page, $totalPages);
-$sql .= " LIMIT " . (($page - 1) * $perPage) . ", " . $perPage;
+
+$offset = ($page - 1) * $perPage;
+
+// Fetch customers and their order counts
+$sql = "
+    SELECT
+        c.*,
+        (
+            SELECT COUNT(*)
+            FROM orders o
+            WHERE o.customer_id = c.id
+        ) AS order_count
+    FROM customers c
+    $whereSql
+    ORDER BY c.id DESC
+    LIMIT $offset, $perPage
+";
+
 $customers = db()->fetchAll($sql, $params);
 
 require_once __DIR__ . '/includes/header.php';
@@ -148,7 +184,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     <?php endif; ?>
                                 </td>
                                 <td class="p-3.5 font-semibold text-stone-300"><?= e($c['phone']) ?></td>
-                                <td class="p-3.5 text-stone-400"><?= e($c['dob'] ?? '-') ?></td>
+                                <td class="p-3.5 text-stone-400"><?= !empty($c['dob']) ? e(date('d-M-Y', strtotime($c['dob']))) : '-' ?></td>
                                 <td class="p-3.5 text-center font-bold text-stone-200"><?= (int)$c['order_count'] ?></td>
                                 <td class="p-3.5 text-right">
                                     <span class="px-2.5 py-1 rounded-xl bg-red-950 text-red-400 border border-red-800 font-black text-xs"><?= number_format((float)$c['loyalty_points'], 2) ?> pts</span>
@@ -203,7 +239,7 @@ require_once __DIR__ . '/includes/sidebar.php';
             </div>
             <div>
                 <label class="block text-xs font-bold text-stone-300 mb-1">Date of Birth (Optional)</label>
-                <input type="date" name="dob" id="cust_form_dob" class="w-full px-3.5 py-2 rounded-xl text-xs">
+                <input type="date" name="dob" id="cust_form_dob" min="1900-01-01" max="<?= date('Y-m-d') ?>" class="w-full px-3.5 py-2 rounded-xl text-xs">
             </div>
             <div>
                 <label class="block text-xs font-bold text-stone-300 mb-1">Address / Delivery Notes</label>
