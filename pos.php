@@ -244,10 +244,15 @@ require_once __DIR__ . '/includes/header.php';
         </div>
         <div id="pos-cart-items" class="flex-1 overflow-y-auto space-y-2 p-2"></div>
         <div class="p-4 bg-stone-900/80 border-t border-stone-800 space-y-3">
-            <div class="flex items-center justify-between text-xs">
-                <button onclick="openModal('discount-modal')" class="text-stone-300 hover:text-red-400 font-bold flex items-center gap-1.5">
-                    <i class="fa-solid fa-tag text-red-500"></i> Add Discount
-                </button>
+            <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 text-xs">
+                <div class="flex items-center gap-3">
+                    <button onclick="openModal('discount-modal')" class="text-stone-300 hover:text-red-400 font-bold flex items-center gap-1.5 whitespace-nowrap">
+                        <i class="fa-solid fa-tag text-red-500"></i> Add Discount
+                    </button>
+                    <button type="button" onclick="PosApp.openOrderNotesModal()" class="text-stone-300 hover:text-red-400 font-bold flex items-center gap-1.5 whitespace-nowrap">
+                        <i class="fa-regular fa-note-sticky text-red-500"></i> Kitchen Notes
+                    </button>
+                </div>
                 <div class="flex items-center gap-3">
                     <button onclick="PosApp.confirmClearCart()" class="text-rose-400 hover:text-rose-300 font-bold flex items-center gap-1" title="Clear Cart (F9)">
                         <i class="fa-solid fa-trash-can"></i> Clear (F9)
@@ -257,6 +262,7 @@ require_once __DIR__ . '/includes/header.php';
                     </button>
                 </div>
             </div>
+            <input type="hidden" id="pos-order-notes" value="">
             <div class="bg-stone-950 p-3.5 rounded-2xl border border-stone-800 space-y-1.5 text-xs shadow-inner">
                 <div class="flex justify-between text-stone-400 font-medium">
                     <span>Subtotal:</span>
@@ -299,10 +305,6 @@ require_once __DIR__ . '/includes/header.php';
             <div id="modal-modifiers-section" class="hidden">
                 <h4 class="text-xs font-extrabold uppercase text-stone-400 tracking-wider mb-2">Optional Add-ons</h4>
                 <div id="modal-modifiers-list" class="grid grid-cols-2 gap-2"></div>
-            </div>
-            <div>
-                <label class="block text-xs font-extrabold uppercase text-stone-400 tracking-wider mb-1.5">Special Instructions (Barista Notes)</label>
-                <input type="text" id="modal-item-notes" placeholder="e.g. Extra hot, splash of oat milk, no lid..." class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white focus:bg-black focus:ring-2 focus:ring-red-600">
             </div>
         </div>
         <div class="pt-3 border-t border-stone-800 flex gap-2">
@@ -396,42 +398,36 @@ require_once __DIR__ . '/includes/header.php';
     </div>
 </div>
 
-<!-- MODAL: DISCOUNT / PROMOTIONS -->
+<!-- MODAL: KITCHEN NOTES -->
+<div id="order-notes-modal" class="modal-overlay fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
+    <div class="bg-stone-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-stone-800">
+        <div class="flex items-center justify-between pb-3 border-b border-stone-800">
+            <div>
+                <h3 class="font-extrabold text-white text-base">Special Instructions (Kitchen Notes)</h3>
+                <p class="mt-1 text-xs text-stone-400">Optional · applies to the whole order</p>
+            </div>
+            <button type="button" onclick="closeModal('order-notes-modal')" class="text-stone-400 hover:text-white p-1" aria-label="Close kitchen notes">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <div class="py-4">
+            <textarea id="pos-order-notes-input" rows="4" placeholder="Add a note for the kitchen..." class="w-full resize-y rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-2.5 text-xs text-white placeholder-stone-500 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-600"></textarea>
+        </div>
+        <div class="flex gap-2 border-t border-stone-800 pt-3">
+            <button type="button" onclick="closeModal('order-notes-modal')" class="flex-1 rounded-xl bg-stone-800 py-2.5 text-xs font-bold text-stone-300 hover:bg-stone-700">Cancel</button>
+            <button type="button" onclick="PosApp.saveOrderNotes()" class="flex-1 rounded-xl bg-red-600 py-2.5 text-xs font-bold text-white hover:bg-red-500">Save Notes</button>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: DISCOUNT -->
 <div id="discount-modal" class="modal-overlay fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
     <div class="bg-stone-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-stone-800 max-h-[90vh] flex flex-col">
         <div class="flex items-center justify-between pb-3 border-b border-stone-800">
-            <h3 class="font-extrabold text-white text-base">Promotions &amp; Discount</h3>
+            <h3 class="font-extrabold text-white text-base">Add Discount</h3>
             <button onclick="closeModal('discount-modal')" class="text-stone-400 hover:text-white p-1"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="py-4 space-y-4 flex-1 overflow-y-auto">
-            <?php if ($activePromotions): ?>
-            <div>
-                <label class="block text-xs font-bold text-stone-300 mb-2">
-                    <i class="fa-solid fa-tags text-red-400 mr-1"></i>Select Promotions
-                    <span class="ml-1 text-stone-500 font-normal">(choose one or more)</span>
-                </label>
-                <div class="space-y-2 max-h-52 overflow-y-auto pr-1" id="promotion-checkboxes">
-                    <?php foreach ($activePromotions as $promotion): ?>
-                    <label class="flex items-start gap-3 p-2.5 rounded-xl border border-stone-700 bg-stone-800 hover:border-red-600 cursor-pointer transition has-[:checked]:border-red-500 has-[:checked]:bg-red-950/30">
-                        <input type="checkbox"
-                            name="promotion_ids[]"
-                            value="<?= (int)$promotion['id'] ?>"
-                            data-promotion-type="<?= e($promotion['promotion_type']) ?>"
-                            onchange="PosApp.togglePromotion(<?= (int)$promotion['id'] ?>)"
-                            class="mt-0.5 h-4 w-4 shrink-0 accent-red-500 promotion-checkbox">
-                        <span class="flex-1 min-w-0">
-                            <span class="block font-bold text-xs text-white"><?= e($promotion['name']) ?></span>
-                            <span class="block text-[10px] text-emerald-400 mt-0.5"><?= e(getPromotionOfferSummary($promotion, $currency)) ?></span>
-                            <span class="block text-[10px] text-stone-500 mt-0.5"><?= e(getPromotionTypeLabel($promotion['promotion_type'])) ?></span>
-                        </span>
-                    </label>
-                    <?php endforeach; ?>
-                </div>
-                <div id="promotion-conflict-msg" class="hidden mt-2 text-[11px] text-amber-300 bg-amber-950/40 border border-amber-900 rounded-lg px-3 py-2">
-                    <i class="fa-solid fa-triangle-exclamation mr-1"></i><span></span>
-                </div>
-            </div>
-            <?php endif; ?>
             <div>
                 <label class="block text-xs font-bold text-stone-300 mb-1">Additional Discount Mode</label>
                 <select id="discount_type_select" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
@@ -535,19 +531,14 @@ require_once __DIR__ . '/includes/header.php';
       PosApp.selectTable(<?= $preselectedTableId ?>, "<?= addslashes($preselectedTableName) ?>");
     <?php endif; ?>
 
-    // Sync promotion checkboxes when discount modal is opened
     const discountModalEl = document.getElementById('discount-modal');
     if (discountModalEl) {
       const observer = new MutationObserver(() => {
         if (!discountModalEl.classList.contains('hidden')) {
-          const ids = PosApp.state.promotionIds || [];
-          document.querySelectorAll('.promotion-checkbox').forEach(cb => {
-            cb.checked = ids.includes(String(cb.value));
-          });
-          const discTypeEl = document.getElementById('discount_type_select');
-          if (discTypeEl) discTypeEl.value = PosApp.state.discountType || 'percentage';
-          const discValEl = document.getElementById('discount_val_input');
-          if (discValEl) discValEl.value = PosApp.state.discountValue || 0;
+          const discountTypeEl = document.getElementById('discount_type_select');
+          if (discountTypeEl) discountTypeEl.value = PosApp.state.discountType || 'percentage';
+          const discountValueEl = document.getElementById('discount_val_input');
+          if (discountValueEl) discountValueEl.value = PosApp.state.discountValue || 0;
         }
       });
       observer.observe(discountModalEl, { attributes: true, attributeFilter: ['class'] });

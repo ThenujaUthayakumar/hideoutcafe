@@ -26,7 +26,7 @@ CREATE TABLE `users` (
   `username` VARCHAR(50) NOT NULL UNIQUE,
   `email` VARCHAR(100) NOT NULL,
   `password` VARCHAR(255) NOT NULL,
-  `role` ENUM('admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
+  `role` ENUM('super_admin', 'admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
   `phone` VARCHAR(20) NULL,
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -73,6 +73,14 @@ CREATE TABLE `products` (
   `status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   `website_status` ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
   FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE `product_images` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `product_id` INT NOT NULL UNIQUE,
+  `image_path` VARCHAR(255) NOT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT `fk_product_images_product` FOREIGN KEY (`product_id`) REFERENCES `products`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `product_variants` (

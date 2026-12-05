@@ -132,9 +132,10 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
+        @page { margin: 0; }
         @media print {
             .no-print { display: none !important; }
-            body { background: white !important; color: black !important; }
+            body { background: white !important; color: black !important; padding: 12mm !important; }
         }
     </style>
 </head>
@@ -163,9 +164,7 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
         <!-- Header -->
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pb-8 border-b border-stone-200">
             <div>
-                <div class="w-12 h-12 rounded-2xl bg-red-600 text-white flex items-center justify-center text-xl shadow-lg mb-3">
-                    <i class="fa-solid fa-mug-hot"></i>
-                </div>
+                <img src="<?= BASE_URL ?>/assets/img/HideOutLogo.png" alt="The Hide Out Cafe Logo" class="w-20 h-20 rounded-2xl object-contain mb-3">
                 <h1 class="text-2xl font-black tracking-tight text-stone-900"><?= e($settings['cafe_name'] ?? 'The Hide Out Cafe') ?></h1>
                 <p class="text-xs text-stone-500 font-medium"><?= e($settings['cafe_address'] ?? 'Colombo, Sri Lanka') ?></p>
                 <p class="text-xs text-stone-500">Phone: <?= e($settings['cafe_phone'] ?? '') ?> | Email: <?= e($settings['cafe_email'] ?? '') ?></p>

@@ -5,6 +5,7 @@
 require_once __DIR__ . '/config/functions.php';
 requireRole([ROLE_ADMIN]);
 ensureUserUsernameSchema();
+ensureUserSuperAdminRoleSchema();
 
 $title = 'Staff & Users';
 
@@ -17,6 +18,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $username = strtolower(preg_replace('/[^a-zA-Z0-9_]/', '', sanitize($_POST['username'] ?? '')));
         $email = sanitize($_POST['email']);
         $role = sanitize($_POST['role'] ?? ROLE_CASHIER);
+        if (!in_array($role, [ROLE_SUPER_ADMIN, ROLE_ADMIN, ROLE_MANAGER, ROLE_CASHIER], true)) {
+            setFlash('error', 'Select a valid staff role.');
+            header("Location: " . BASE_URL . "/users.php");
+            exit;
+        }
         $phone = sanitize($_POST['phone'] ?? '');
         $status = sanitize($_POST['status'] ?? 'active');
         $password = $_POST['password'] ?? '';
@@ -89,7 +95,7 @@ require_once __DIR__ . '/includes/sidebar.php';
         <div class="flex items-center justify-between">
             <div>
                 <h2 class="text-2xl font-black tracking-tight text-white">Staff & Role Permissions</h2>
-                <p class="text-xs text-stone-400">Manage cashier, barista, manager, and administrator staff accounts</p>
+                <p class="text-xs text-stone-400">Manage cashier, barista, manager, administrator, and super administrator accounts</p>
             </div>
             <button onclick="openStaffModal()" class="inline-flex items-center gap-2 px-4 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-2xl text-xs shadow-md transition">
                 <i class="fa-solid fa-user-plus"></i> Add Staff Member
@@ -125,6 +131,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                                 <?php
                                 $roleBadge = 'bg-stone-800 text-stone-300';
                                 if ($u['role'] === 'admin') $roleBadge = 'bg-rose-950 text-rose-400 font-extrabold';
+                                if ($u['role'] === ROLE_SUPER_ADMIN) $roleBadge = 'bg-purple-950 text-purple-300 font-extrabold';
                                 if ($u['role'] === 'manager') $roleBadge = 'bg-amber-950 text-amber-400 font-extrabold';
                                 if ($u['role'] === 'cashier') $roleBadge = 'bg-sky-950 text-sky-400 font-bold';
                                 ?>
@@ -192,6 +199,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                         <option value="cashier">Cashier / Barista</option>
                         <option value="manager">Store Manager</option>
                         <option value="admin">Administrator</option>
+                        <option value="<?= e(ROLE_SUPER_ADMIN) ?>">Super Administrator</option>
                     </select>
                 </div>
                 <div>

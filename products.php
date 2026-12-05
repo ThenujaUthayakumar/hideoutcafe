@@ -74,8 +74,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'delete_product') {
         $id = (int)$_POST['product_id'];
+        ensureProductImagesSchema();
+        $productImage = db()->fetchOne(
+            "SELECT image_path FROM product_images WHERE product_id = :id",
+            [':id' => $id]
+        );
         db()->query("DELETE FROM products WHERE id = :id", [':id' => $id]);
-        setFlash('success', 'Product deleted.');
+        $imageName = basename((string)($productImage['image_path'] ?? ''));
+        if (
+            preg_match('/\A[a-f0-9]{32}\.(jpg|png|webp)\z/', $imageName)
+            && is_file(UPLOAD_DIR . DIRECTORY_SEPARATOR . $imageName)
+            && !unlink(UPLOAD_DIR . DIRECTORY_SEPARATOR . $imageName)
+        ) {
+            setFlash('error', 'Product deleted, but its image file could not be removed.');
+        } else {
+            setFlash('success', 'Product deleted.');
+        }
         header("Location: " . BASE_URL . "/products.php");
         exit;
     }

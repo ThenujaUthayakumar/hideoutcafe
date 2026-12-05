@@ -136,7 +136,7 @@ const PosApp = {
     const modifiersFor = group => {
       const container = document.getElementById(`promotion-modifiers-${id}-${group}`);
       if (!container) return [];
-      return Array.from(container.querySelectorAll('input[type="checkbox"]:checked')).map(input => ({
+      return Array.from(container.querySelectorAll('input[type="radio"]:checked')).map(input => ({
         id: input.value,
         name: input.dataset.name,
         price: Number(input.dataset.price) || 0
@@ -150,7 +150,7 @@ const PosApp = {
         variantName: null, unitPrice: Number(product.price) || 0,
         discountType: product.discount_type || 'percentage', discountValue: Number(product.discount_value) || 0,
         discountStart: product.discount_start || null, discountEnd: product.discount_end || null,
-        modifiers: reward ? [] : modifiers, notes: '', quantity, isPromotionReward: reward,
+        modifiers: reward ? [] : modifiers, quantity, isPromotionReward: reward,
         promotionPromotionId: id, promotionOfferId: id
       };
     };
@@ -231,7 +231,7 @@ const PosApp = {
     const maxQuantity = perSet * sets;
     container.innerHTML = `<div class="mb-1 text-[10px] font-extrabold uppercase text-stone-300">Optional add-ons</div>` + modifiers.map(modifier => `
       <label class="flex cursor-pointer items-center justify-between gap-2 py-1 text-[10px] text-stone-200">
-        <span><input type="checkbox" value="${Number(modifier.id)}" data-name="${this.escapeHtml(modifier.name)}" data-price="${Number(modifier.price) || 0}" class="mr-1.5 accent-emerald-500">${this.escapeHtml(modifier.name)}</span>
+        <span><input type="radio" name="promotion-modifier-${id}-${group}" value="${Number(modifier.id)}" data-name="${this.escapeHtml(modifier.name)}" data-price="${Number(modifier.price) || 0}" class="mr-1.5 accent-emerald-500">${this.escapeHtml(modifier.name)}</span>
         <span class="text-stone-400">+ ${this.state.currencySymbol} ${(Number(modifier.price) || 0).toFixed(2)}</span>
       </label>`).join('') + `
       <label class="mt-1 block border-t border-stone-700 pt-2 text-[10px] font-bold text-stone-300">How many get these add-ons?
@@ -258,7 +258,7 @@ const PosApp = {
     });
   },
 
-  // Toggle a promotion in/out of the multi-select list (called from checkbox in discount modal)
+  // Toggle a promotion in or out of the selected offers.
   togglePromotion(promotionId) {
     const id = String(promotionId);
     const idx = this.state.promotionIds.indexOf(id);
@@ -475,7 +475,6 @@ const PosApp = {
           discountStart: product.discount_start || null,
           discountEnd: product.discount_end || null,
           modifiers: [],
-          notes: '',
           quantity: 1
         });
         SoundFX.click();
@@ -497,8 +496,6 @@ const PosApp = {
       : basePrice;
     document.getElementById('modal-product-price').textContent =
       `${showStartingPrice ? 'From ' : ''}${this.state.currencySymbol} ${displayPrice.toFixed(2)}`;
-    document.getElementById('modal-item-notes').value = '';
-
     const variantContainer = document.getElementById('modal-variants-list');
     if (variantContainer) {
       variantContainer.innerHTML = '';
@@ -539,7 +536,7 @@ const PosApp = {
         modContainer.innerHTML += `
           <label class="flex items-center justify-between p-2.5 border rounded-xl cursor-pointer hover:border-red-600 transition bg-white text-xs has-[:checked]:bg-red-50 has-[:checked]:border-red-600">
             <div class="flex items-center gap-2">
-              <input type="checkbox" name="modal_modifier" value="${Number(mod.id)}" data-name="${modifierName}" data-price="${Number(mod.price) || 0}" class="w-4 h-4 text-red-600 rounded focus:ring-red-600">
+              <input type="radio" name="modal_modifier" value="${Number(mod.id)}" data-name="${modifierName}" data-price="${Number(mod.price) || 0}" class="w-4 h-4 text-red-600 focus:ring-red-600">
               <span class="font-medium text-stone-800">${modifierName}</span>
             </div>
             <span class="font-bold text-red-700">${priceText}</span>
@@ -573,8 +570,6 @@ const PosApp = {
       });
     });
 
-    const notes = document.getElementById('modal-item-notes').value.trim();
-
     this.addItemToCart({
       productId: product.id,
       categoryId: product.category_id,
@@ -586,7 +581,6 @@ const PosApp = {
       discountStart: product.discount_start || null,
       discountEnd: product.discount_end || null,
       modifiers: selectedModifiers,
-      notes: notes,
       quantity: 1
     });
 
@@ -596,7 +590,7 @@ const PosApp = {
 
   addItemToCart(item) {
     const modSig = (item.modifiers || []).map(m => m.name).sort().join('|');
-    const signature = `${item.productId}_${item.variantName || 'default'}_${modSig}_${item.notes || ''}`;
+    const signature = `${item.productId}_${item.variantName || 'default'}_${modSig}`;
 
     const existingIndex = this.state.cart.findIndex(c => c.signature === signature);
     if (existingIndex > -1) {
@@ -656,6 +650,9 @@ const PosApp = {
 
   clearCart() {
     this.state.cart = [];
+    const orderNotes = document.getElementById('pos-order-notes');
+    if (orderNotes) orderNotes.value = '';
+    this.updateOrderNotesButton();
     this.state.discountValue = 0;
     this.state.promotionId = '';
     this.state.promotionIds = [];
@@ -663,8 +660,6 @@ const PosApp = {
     this.state.activeCategoryId = 'all';
     const promotionSelect = document.getElementById('promotion_select');
     if (promotionSelect) promotionSelect.value = '';
-    // Uncheck all promotion checkboxes
-    document.querySelectorAll('.promotion-checkbox').forEach(cb => { cb.checked = false; });
     const promotionHint = document.getElementById('pos-promotion-hint');
     if (promotionHint) promotionHint.classList.add('hidden');
     document.querySelectorAll('.cat-pill').forEach(button => {
@@ -1043,15 +1038,12 @@ const PosApp = {
         const basePriceHtml = !item.variantName
           ? `<p class="text-xs font-bold text-red-600 mt-0.5">${this.formatPrice(item.unitPrice)}</p>`
           : '';
-        const notesHtml = item.notes ? `<p class="text-[11px] text-red-600 italic mt-0.5"><i class="fa-regular fa-note-sticky mr-1"></i>${item.notes}</p>` : '';
-
         cartContainer.innerHTML += `
           <div class="flex items-start justify-between p-3 border border-stone-200 rounded-xl bg-white hover:bg-stone-50 transition group">
             <div class="flex-1 pr-2">
               <h4 class="font-semibold text-stone-800 text-sm leading-tight">${item.name} ${variantHtml}</h4>
               ${item.isPromotionReward ? `<p class="text-xs font-bold text-emerald-700 mt-0.5">FREE · promotion reward</p>` : basePriceHtml}
               ${modsBadges ? `<div class="mt-1.5 flex flex-wrap">${modsBadges}</div>` : ''}
-              ${notesHtml}
             </div>
             <div class="flex flex-col items-end gap-1.5">
               <span class="text-[10px] font-semibold text-stone-500">Line total</span>
@@ -1125,6 +1117,27 @@ const PosApp = {
     openModal('pos-checkout-modal');
   },
 
+  openOrderNotesModal() {
+    const savedNotes = document.getElementById('pos-order-notes');
+    const notesInput = document.getElementById('pos-order-notes-input');
+    if (savedNotes && notesInput) notesInput.value = savedNotes.value;
+    openModal('order-notes-modal');
+  },
+
+  saveOrderNotes() {
+    const savedNotes = document.getElementById('pos-order-notes');
+    const notesInput = document.getElementById('pos-order-notes-input');
+    if (savedNotes && notesInput) savedNotes.value = notesInput.value.trim();
+    this.updateOrderNotesButton();
+    closeModal('order-notes-modal');
+  },
+
+  updateOrderNotesButton() {
+    const savedNotes = document.getElementById('pos-order-notes');
+    const status = document.getElementById('pos-order-notes-status');
+    if (status) status.textContent = savedNotes && savedNotes.value ? 'Added' : 'Optional';
+  },
+
   async submitOrder() {
     if (this.state.cart.length === 0) return;
 
@@ -1159,7 +1172,6 @@ const PosApp = {
         subtotal: (i.unitPrice + (i.modifiers || []).reduce((s, m) => s + parseFloat(m.price || 0), 0)) * i.quantity,
         modifiers: i.modifiers || [],
         promotion_id: i.promotionPromotionId || null,
-        notes: i.notes || ''
       }))
     };
 
@@ -1354,7 +1366,10 @@ const PosApp = {
           customer_name: this.state.customer ? this.state.customer.name : 'Walk-in Customer',
           table_id: this.state.tableId,
           order_type: this.state.orderType,
-          cart_json: JSON.stringify(this.state.cart),
+          cart_json: JSON.stringify({
+            items: this.state.cart,
+            notes: document.getElementById('pos-order-notes')?.value.trim() || ''
+          }),
           total_amount: this.getCalculations().grandTotal
         })
       });
@@ -1413,7 +1428,17 @@ const PosApp = {
       const res = await fetch(`api/hold_order.php?action=recall&id=${heldId}`);
       const data = await res.json();
       if (data.success) {
-        this.state.cart = JSON.parse(data.order.cart_json);
+        const heldOrder = JSON.parse(data.order.cart_json);
+        if (Array.isArray(heldOrder)) {
+          this.state.cart = heldOrder;
+          document.getElementById('pos-order-notes').value = '';
+        } else if (heldOrder && Array.isArray(heldOrder.items)) {
+          this.state.cart = heldOrder.items;
+          document.getElementById('pos-order-notes').value = String(heldOrder.notes || '');
+        } else {
+          throw new Error('Held order data is invalid.');
+        }
+        this.updateOrderNotesButton();
         this.state.orderType = data.order.order_type || 'dine_in';
         this.state.tableId = data.order.table_id;
         this.state.customer = data.customer

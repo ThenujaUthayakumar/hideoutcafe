@@ -179,11 +179,6 @@ foreach ($receiptPromotions as $receiptPromotion) {
                     <?php if (!empty($item['variant_name']) || !empty($mods)): ?>
                         <div class="text-[11px] text-stone-600"><?= $priceBreakdown ?></div>
                     <?php endif; ?>
-                    <?php
-                    if (!empty($item['notes'])) {
-                        echo '<div class="text-[11px] italic text-stone-500">Note: ' . e($item['notes']) . '</div>';
-                    }
-                    ?>
                 </td>
                 <td class="py-1 text-center align-top"><?= $paidQuantity ?></td>
                 <td class="py-1 text-right align-top"><?= number_format($paidSubtotal, 2) ?></td>
