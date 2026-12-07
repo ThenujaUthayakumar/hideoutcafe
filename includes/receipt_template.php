@@ -6,7 +6,7 @@ if (!isset($settings)) {
     $settings = getSettings();
 }
 $currency = $settings['currency_symbol'] ?? 'Rs.';
-$discountAmount = max(0, (float)($order['discount_amount'] ?? $billPresentation['normal_discount']));
+$discountAmount = max(0, (float)$billPresentation['normal_discount']);
 $formatReceiptAmount = static function ($amount): string {
     return rtrim(rtrim(number_format((float)$amount, 2, '.', ''), '0'), '.');
 };
