@@ -51,7 +51,8 @@ foreach ((array)($filterInput['user_id'] ?? []) as $userId) {
     }
 }
 $userFilter = array_values(array_unique($userFilter));
-$search = trim(is_string($filterInput['q'] ?? '') ? $filterInput['q'] : '');
+$searchInput = $filterInput['q'] ?? null;
+$search = is_string($searchInput) ? trim($searchInput) : '';
 $page = max(1, (int)($filterInput['page'] ?? 1));
 $filterParams = ['start_date' => $startDate, 'end_date' => $endDate];
 foreach (['type' => $typeFilter, 'payment' => $payFilter, 'status' => $statusFilter, 'user_id' => $userFilter] as $filterName => $filterValues) {
