@@ -8,6 +8,7 @@ requireRole([ROLE_ADMIN, ROLE_MANAGER]);
 $title = 'Users Report';
 $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? 'Rs.';
+ensureOrderPaymentAllocationSchema();
 
 $clearFilters = isset($_GET['clear']);
 $startDate = $clearFilters ? '' : ($_GET['start_date'] ?? date('Y-m-01'));
@@ -54,6 +55,8 @@ $usersReport = db()->fetchAll(
         COALESCE(o.net_sales, 0) as net_sales,
         COALESCE(o.cash_sales, 0) as cash_sales,
         COALESCE(o.card_sales, 0) as card_sales,
+        COALESCE(o.bank_transfer_sales, 0) as bank_transfer_sales,
+        COALESCE(o.qr_sales, 0) as qr_sales,
         COALESCE(e.total_expenses, 0) as total_expenses,
         COALESCE(r.opening_float, 0) as opening_float,
         r.counted_cash,
@@ -66,13 +69,35 @@ $usersReport = db()->fetchAll(
                 SUM(subtotal) as total_sales,
                 SUM(discount_amount) as total_discount,
                 SUM(subtotal - discount_amount) as net_sales,
-                SUM(CASE WHEN payment_method = 'cash' THEN subtotal - discount_amount ELSE 0 END) as cash_sales,
-                SUM(CASE WHEN payment_method = 'card' THEN subtotal - discount_amount ELSE 0 END) as card_sales
+                SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(cash_payment_amount, 0)
+                    WHEN payment_method = 'cash' THEN grand_total
+                    ELSE 0
+                END) as cash_sales,
+                SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(card_payment_amount, 0)
+                    WHEN payment_method = 'card' THEN grand_total
+                    ELSE 0
+                END) as card_sales,
+                SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(bank_transfer_payment_amount, 0)
+                    WHEN payment_method = 'upi' THEN grand_total
+                    ELSE 0
+                END) as bank_transfer_sales,
+                SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(qr_payment_amount, 0)
+                    WHEN payment_method = 'qr' THEN grand_total
+                    ELSE 0
+                END) as qr_sales
          FROM orders
                  WHERE 1=1
                      $orderDateFilter
            AND payment_status = 'paid'
-           AND order_status = 'completed'
+           AND order_status <> 'cancelled'
          GROUP BY user_id
      ) o ON o.user_id = u.id
      LEFT JOIN (
@@ -159,6 +184,7 @@ require_once __DIR__ . '/includes/sidebar.php';
     .report-table .amount-net { color: #fbbf24; font-weight: 900; }
     .report-table .amount-cash { color: #34d399; font-weight: 800; }
     .report-table .amount-card { color: #38bdf8; font-weight: 800; }
+    .report-table .amount-qr { color: #c4b5fd; font-weight: 800; }
     .report-table .amount-opening, .report-table .amount-expected { color: #d6d3d1; font-weight: 800; }
     .status-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 3px 8px; font-size: 10px; font-weight: 900; text-transform: uppercase; }
     .status-balanced { color: #6ee7b7; background: #064e3b; border: 1px solid #047857; }
@@ -234,6 +260,8 @@ require_once __DIR__ . '/includes/sidebar.php';
                 <th class="number">Net Sales</th>
                 <th class="number">Cash Sales</th>
                 <th class="number">Card Sales</th>
+                <th class="number">Bank Transfer</th>
+                <th class="number">QR Payment</th>
                 <th class="number">Expenses</th>
                 <th class="number">Opening Float</th>
                 <th class="number">Expected Cash</th>
@@ -244,7 +272,7 @@ require_once __DIR__ . '/includes/sidebar.php';
         </thead>
         <tbody class="divide-y divide-stone-800">
         <?php if (empty($usersReport)): ?>
-            <tr><td colspan="13" class="center muted">No users found.</td></tr>
+            <tr><td colspan="15" class="center muted">No users found.</td></tr>
         <?php else: ?>
             <?php foreach ($usersReport as $row): ?>
                 <?php
@@ -261,6 +289,8 @@ require_once __DIR__ . '/includes/sidebar.php';
                     <td data-label="Net Sales" class="p-3.5 number amount-net"><?= $formatAmount($row['net_sales']) ?></td>
                     <td data-label="Cash Sales" class="p-3.5 number amount-cash"><?= $formatAmount($row['cash_sales']) ?></td>
                     <td data-label="Card Sales" class="p-3.5 number amount-card"><?= $formatAmount($row['card_sales']) ?></td>
+                    <td data-label="Bank Transfer" class="p-3.5 number amount-bank"><?= $formatAmount($row['bank_transfer_sales']) ?></td>
+                    <td data-label="QR Payment" class="p-3.5 number amount-qr"><?= $formatAmount($row['qr_sales']) ?></td>
                     <td data-label="Expenses" class="p-3.5 number amount-expense">-<?= $formatAmount($row['total_expenses']) ?></td>
                     <td data-label="Opening Float" class="p-3.5 number amount-opening"><?= $formatAmount($row['opening_float']) ?></td>
                     <td data-label="Expected Cash" class="p-3.5 number amount-expected"><?= $formatAmount($row['expected_cash']) ?></td>

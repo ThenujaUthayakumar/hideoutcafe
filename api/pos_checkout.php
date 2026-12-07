@@ -335,6 +335,7 @@ try {
                         break;
                     }
                 }
+                $freeItems = aggregatePromotionFreeItems($freeItems);
                 $appliedPromotions[] = [
                     'id'       => $pid,
                     'name'     => (string)$promo['name'],

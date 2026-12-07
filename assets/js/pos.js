@@ -178,7 +178,6 @@ const PosApp = {
       Toast.error('A product in this offer is unavailable.');
       return;
     }
-    this.state.cart = this.state.cart.filter(item => String(item.promotionOfferId || '') !== id);
     this.state.cart.push(...offerLines);
     if (!this.state.promotionIds.includes(id)) this.state.promotionIds.push(id);
     this.state.promotionId = id;

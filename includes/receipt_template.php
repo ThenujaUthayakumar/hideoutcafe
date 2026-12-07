@@ -10,9 +10,9 @@ $discountAmount = (float)$billPresentation['normal_discount'];
 $formatReceiptAmount = static function ($amount): string {
     return rtrim(rtrim(number_format((float)$amount, 2, '.', ''), '0'), '.');
 };
-$promotionFreeItems = array_values(array_filter($order['items'], static function ($item) {
+$promotionFreeItems = aggregatePromotionFreeItems(array_values(array_filter($order['items'], static function ($item) {
     return (int)($item['promotion_free_quantity'] ?? 0) > 0;
-}));
+})));
 $getPromotionItemAddonTotal = static function (array $promotionItem) use ($order): float {
     if ((float)($promotionItem['addon_total'] ?? 0) > 0) return (float)$promotionItem['addon_total'];
     foreach ($order['items'] as $orderItem) {
@@ -208,7 +208,7 @@ foreach ($receiptPromotions as $receiptPromotion) {
                 <span><?= $promotionItemAddonTotal > 0 ? number_format($promotionItemAddonTotal, 2) : '' ?></span>
             </div>
             <?php endforeach; ?>
-            <?php foreach ($rp['free_items'] as $freeItem): ?>
+            <?php foreach (aggregatePromotionFreeItems($rp['free_items']) as $freeItem): ?>
             <div class="flex justify-between gap-2 pl-2 text-stone-600">
                 <span><?= e($freeItem['product_name']) ?> × <?= (int)($freeItem['quantity'] ?? $freeItem['promotion_free_quantity'] ?? 0) ?></span>
                 <span>0.00</span>

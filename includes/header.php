@@ -21,8 +21,8 @@ $shiftExpenses = $currentShift ? getCashRegisterExpenseTotal($currentShift) : 0;
 
 $shiftHeaderAmount = $currentShift
     ? (float)$currentShift['opening_cash']
-        + (float)($shiftSales['total_sales'] ?? 0)
-        - (float)($shiftSales['total_discount'] ?? 0)
+        + (float)($shiftSales['cash_sales'] ?? 0)
+        - (float)$shiftExpenses
     : 0;
 ?>
 <!DOCTYPE html>

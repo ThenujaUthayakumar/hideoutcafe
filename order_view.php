@@ -4,16 +4,50 @@
  */
 require_once __DIR__ . '/config/functions.php';
 requireAuth();
+ensureOrderPaymentAllocationSchema();
 
 $orderId = !empty($_GET['id']) ? (int)$_GET['id'] : 0;
 $currentUser = currentUser();
 $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? 'Rs.';
-$statusFilter = $_GET['status'] ?? 'all';
-if (!in_array($statusFilter, ['all', 'paid', 'unpaid', 'refunded', 'partially_refunded'], true)) {
-    $statusFilter = 'all';
+$returnFilters = [];
+foreach (['start_date', 'end_date', 'q'] as $key) {
+    if (isset($_GET[$key]) && is_string($_GET[$key])) {
+        $returnFilters[$key] = $_GET[$key];
+    }
 }
-$ordersUrl = BASE_URL . '/orders.php' . ($statusFilter !== 'all' ? '?status=' . rawurlencode($statusFilter) : '');
+$queryPage = $_GET['page'] ?? null;
+if ((is_string($queryPage) || is_int($queryPage)) && ctype_digit((string)$queryPage) && (int)$queryPage > 1) {
+    $returnFilters['page'] = (int)$queryPage;
+}
+foreach ([
+    'type' => ['dine_in', 'takeaway', 'delivery'],
+    'payment' => ['cash', 'card', 'upi', 'qr', 'split'],
+    'status' => ['paid', 'unpaid', 'refunded', 'partially_refunded']
+] as $key => $allowedValues) {
+    $values = $_GET[$key] ?? [];
+    if (!is_array($values)) {
+        $values = $values === 'all' ? [] : [$values];
+    }
+    $values = array_values(array_unique(array_filter($values, static function ($value) use ($allowedValues) {
+        return is_string($value) && in_array($value, $allowedValues, true);
+    })));
+    if ($values) {
+        $returnFilters[$key] = $values;
+    }
+}
+$userIds = [];
+foreach ((array)($_GET['user_id'] ?? []) as $userId) {
+    if ((is_string($userId) || is_int($userId)) && ctype_digit((string)$userId) && (int)$userId > 0) {
+        $userIds[] = (int)$userId;
+    }
+}
+if ($userIds) {
+    $returnFilters['user_id'] = array_values(array_unique($userIds));
+}
+$returnQuery = http_build_query($returnFilters);
+$ordersUrl = BASE_URL . '/orders.php' . ($returnQuery !== '' ? '?' . $returnQuery : '');
+$invoiceUrl = BASE_URL . '/order_view.php?id=' . $orderId . ($returnQuery !== '' ? '&' . $returnQuery : '');
 ensureOrderDiscountSchema();
 $orderOwnerFilter = '';
 $orderParams = [':id' => $orderId];
@@ -41,7 +75,7 @@ $paymentError = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'record_payment') {
     $paymentMethod = $_POST['payment_method'] ?? '';
     $paidAmountInput = $_POST['paid_amount'] ?? '';
-    $allowedPaymentMethods = ['cash', 'card', 'upi'];
+    $allowedPaymentMethods = ['cash', 'card', 'upi', 'qr'];
     $db = db();
 
     try {
@@ -76,23 +110,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
             throw new Exception('Cash received must cover the full bill amount.');
         }
         if ($paymentMethod !== 'cash' && abs($paidAmount - $grandTotal) > 0.009) {
-            throw new Exception('For card or bank transfer, enter the exact bill amount.');
+            throw new Exception('For card, bank transfer, or QR payment, enter the exact bill amount.');
         }
 
         $changeAmount = $paymentMethod === 'cash' ? max(0, $paidAmount - $grandTotal) : 0;
         $db->query(
-            "UPDATE orders SET payment_method = :payment_method, paid_amount = :paid_amount, change_amount = :change_amount, payment_status = 'paid' WHERE id = :id",
+            "UPDATE orders
+             SET payment_method = :payment_method,
+                 paid_amount = :paid_amount,
+                 change_amount = :change_amount,
+                 cash_payment_amount = :cash_payment_amount,
+                 card_payment_amount = :card_payment_amount,
+                 bank_transfer_payment_amount = :bank_transfer_payment_amount,
+                 qr_payment_amount = :qr_payment_amount,
+                 payment_status = 'paid'
+             WHERE id = :id",
             [
                 ':payment_method' => $paymentMethod,
                 ':paid_amount' => $paidAmount,
                 ':change_amount' => $changeAmount,
+                ':cash_payment_amount' => $paymentMethod === 'cash' ? $grandTotal : 0,
+                ':card_payment_amount' => $paymentMethod === 'card' ? $grandTotal : 0,
+                ':bank_transfer_payment_amount' => $paymentMethod === 'upi' ? $grandTotal : 0,
+                ':qr_payment_amount' => $paymentMethod === 'qr' ? $grandTotal : 0,
                 ':id' => $orderId
             ]
         );
 
         $activeShift = getOpenCashRegister();
         if ($activeShift) {
-            $column = $paymentMethod === 'card' ? 'total_card_sales' : ($paymentMethod === 'upi' ? 'total_upi_sales' : 'total_cash_sales');
+            $column = $paymentMethod === 'card'
+                ? 'total_card_sales'
+                : ($paymentMethod === 'upi'
+                    ? 'total_upi_sales'
+                    : ($paymentMethod === 'qr' ? 'total_qr_sales' : 'total_cash_sales'));
             $db->query(
                 "UPDATE cash_registers SET $column = $column + :amount WHERE id = :shift_id",
                 [':amount' => $grandTotal, ':shift_id' => $activeShift['id']]
@@ -157,7 +208,9 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             <?php endif; ?>
         </div>
     </div>
-
+    <?php if ($successMessage = getFlash('success')): ?>
+    <p class="max-w-3xl w-full mb-4 rounded-xl border border-emerald-800 bg-emerald-950/60 p-3 text-xs font-semibold text-emerald-300 no-print"><?= e($successMessage) ?></p>
+    <?php endif; ?>
     <!-- Invoice Paper -->
     <div class="max-w-3xl w-full bg-white rounded-3xl p-8 sm:p-12 shadow-2xl border border-stone-200 text-stone-900">
         
@@ -289,9 +342,9 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
         </div>
 
         <?php
-        $promotionFreeItems = array_values(array_filter($items, static function ($item) {
+        $promotionFreeItems = aggregatePromotionFreeItems(array_values(array_filter($items, static function ($item) {
             return (int)($item['promotion_free_quantity'] ?? 0) > 0;
-        }));
+        })));
         ?>
         <?php $viewPromotionBreakdown = !empty($order['promotion_breakdown']) ? json_decode((string)$order['promotion_breakdown'], true) : []; ?>
         <?php if ($viewPromotionBreakdown || $promotionFreeItems): ?>
@@ -312,7 +365,7 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
                         <span><?= $promotionItemAddonTotal > 0 ? $currency . ' ' . number_format($promotionItemAddonTotal, 2) : '' ?></span>
                     </div>
                     <?php endforeach; ?>
-                    <?php foreach (($viewPromotion['free_items'] ?? []) as $freeItem): ?>
+                    <?php foreach (aggregatePromotionFreeItems(is_array($viewPromotion['free_items'] ?? null) ? $viewPromotion['free_items'] : []) as $freeItem): ?>
                     <div class="flex justify-between gap-3 pl-2 text-emerald-900">
                         <span>🎁 <?= e($freeItem['product_name'] ?? 'Item') ?> × <?= (int)($freeItem['quantity'] ?? 0) ?> <strong>(FREE)</strong></span>
                         <span class="font-black">0.00</span>
@@ -323,7 +376,7 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             <?php else: ?>
             <?php foreach ($promotionFreeItems as $item): ?>
             <div class="flex justify-between gap-3 text-emerald-900">
-                <span><?= e($item['product_name']) ?> × <?= (int)$item['promotion_free_quantity'] ?></span>
+                <span><?= e($item['product_name']) ?> × <?= (int)$item['quantity'] ?></span>
                 <span class="font-black">FREE</span>
             </div>
             <?php endforeach; ?>
@@ -405,15 +458,18 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             <p class="mt-3 rounded-xl border border-rose-800 bg-rose-950/60 p-3 text-xs font-semibold text-rose-300"><?= e($paymentError) ?></p>
             <?php endif; ?>
             <input type="hidden" name="payment_method" id="order-payment-method" value="cash">
-            <div class="mt-4 grid grid-cols-3 gap-2">
+            <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <button type="button" onclick="setOrderPaymentMethod('cash')" data-payment-method="cash" class="order-payment-method rounded-2xl border-2 border-red-600 bg-red-950/60 py-3 text-xs font-bold text-white transition">
                     <i class="fa-solid fa-money-bill-wave mb-1 block text-lg text-red-400"></i>Cash
                 </button>
                 <button type="button" onclick="setOrderPaymentMethod('card')" data-payment-method="card" class="order-payment-method rounded-2xl border-2 border-stone-800 bg-stone-800 py-3 text-xs font-bold text-stone-300 transition hover:border-red-600">
-                    <i class="fa-solid fa-credit-card mb-1 block text-lg"></i>Card / POS
+                    <i class="fa-solid fa-credit-card mb-1 block text-lg"></i>Card
                 </button>
                 <button type="button" onclick="setOrderPaymentMethod('upi')" data-payment-method="upi" class="order-payment-method rounded-2xl border-2 border-stone-800 bg-stone-800 py-3 text-xs font-bold text-stone-300 transition hover:border-red-600">
                     <i class="fa-solid fa-building-columns mb-1 block text-lg"></i>Bank Transfer
+                </button>
+                <button type="button" onclick="setOrderPaymentMethod('qr')" data-payment-method="qr" class="order-payment-method rounded-2xl border-2 border-stone-800 bg-stone-800 py-3 text-xs font-bold text-stone-300 transition hover:border-red-600">
+                    <i class="fa-solid fa-qrcode mb-1 block text-lg"></i>QR Payment
                 </button>
             </div>
             <div class="mt-4">
@@ -443,6 +499,11 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
 
     function setOrderPaymentMethod(method) {
         document.getElementById('order-payment-method').value = method;
+        const amountInput = document.getElementById('order-paid-amount');
+        amountInput.readOnly = method !== 'cash';
+        if (method !== 'cash') {
+            amountInput.value = orderPaymentTotal.toFixed(2);
+        }
         document.querySelectorAll('.order-payment-method').forEach(button => {
             const active = button.dataset.paymentMethod === method;
             button.className = `order-payment-method rounded-2xl border-2 ${active ? 'border-red-600 bg-red-950/60 text-white' : 'border-stone-800 bg-stone-800 text-stone-300 hover:border-red-600'} py-3 text-xs font-bold transition`;
@@ -451,7 +512,7 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             method === 'cash' ? `Cash Given (${orderPaymentCurrency})` : `Amount Charged (${orderPaymentCurrency})`;
         document.getElementById('order-payment-help').textContent = method === 'cash'
             ? 'Enter the cash received. Any extra amount is calculated as change.'
-            : 'Enter the amount charged to the card or bank transfer. It must match the bill total.';
+            : 'Enter the amount paid by card, bank transfer, or QR. It must match the bill total.';
         updateOrderPaymentChange();
     }
 

@@ -140,6 +140,7 @@ CREATE TABLE `cash_registers` (
   `total_cash_sales` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `total_card_sales` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `total_upi_sales` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `total_qr_sales` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `difference_amount` DECIMAL(10,2) NULL,
   `opening_time` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `closing_time` TIMESTAMP NULL,
@@ -169,7 +170,11 @@ CREATE TABLE `orders` (
   `refund_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   `refund_reason` TEXT NULL,
   `change_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  `payment_method` ENUM('cash', 'card', 'upi', 'split') NOT NULL DEFAULT 'cash',
+  `payment_method` ENUM('cash', 'card', 'upi', 'qr', 'split') NOT NULL DEFAULT 'cash',
+  `cash_payment_amount` DECIMAL(10,2) NULL DEFAULT NULL,
+  `card_payment_amount` DECIMAL(10,2) NULL DEFAULT NULL,
+  `bank_transfer_payment_amount` DECIMAL(10,2) NULL DEFAULT NULL,
+  `qr_payment_amount` DECIMAL(10,2) NULL DEFAULT NULL,
   `payment_status` ENUM('paid', 'unpaid', 'refunded', 'partially_refunded') NOT NULL DEFAULT 'paid',
   `order_status` ENUM('pending', 'preparing', 'ready', 'completed', 'cancelled') NOT NULL DEFAULT 'completed',
   `notes` TEXT NULL,
@@ -177,6 +182,27 @@ CREATE TABLE `orders` (
   FOREIGN KEY (`table_id`) REFERENCES `tables`(`id`) ON DELETE SET NULL,
   FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE SET NULL,
   FOREIGN KEY (`user_id`) REFERENCES `users`(`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE `order_payment_edit_logs` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `order_id` INT NOT NULL,
+  `action_type` ENUM('allocation', 'payment_type') NOT NULL,
+  `old_accounting_payment_type` VARCHAR(32) NOT NULL,
+  `new_accounting_payment_type` VARCHAR(32) NOT NULL,
+  `old_cash_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `new_cash_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `old_card_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `new_card_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `old_bank_transfer_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `new_bank_transfer_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `old_qr_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `new_qr_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  `remark` TEXT NOT NULL,
+  `changed_by_user_id` INT NULL,
+  `changed_by_name` VARCHAR(100) NOT NULL,
+  `changed_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_order_payment_edit_logs_order` (`order_id`, `changed_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Order Items

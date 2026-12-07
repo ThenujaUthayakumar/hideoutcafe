@@ -636,6 +636,31 @@ function calculateProductPromotionFreeQuantities(array $promotion, array $lines,
     return $freeQuantities;
 }
 
+function aggregatePromotionFreeItems(array $items): array {
+    $aggregated = [];
+    foreach ($items as $item) {
+        if (!is_array($item)) continue;
+
+        $productName = trim((string)($item['product_name'] ?? 'Item'));
+        $productId = (int)($item['product_id'] ?? 0);
+        $key = $productId > 0 ? 'product:' . $productId : 'name:' . strtolower($productName);
+        $quantity = array_key_exists('promotion_free_quantity', $item)
+            ? max(0, (int)$item['promotion_free_quantity'])
+            : max(0, (int)($item['quantity'] ?? 0));
+        if ($quantity === 0) continue;
+
+        if (!isset($aggregated[$key])) {
+            $item['product_name'] = $productName;
+            $item['quantity'] = 0;
+            unset($item['item_id']);
+            $aggregated[$key] = $item;
+        }
+        $aggregated[$key]['quantity'] += $quantity;
+    }
+
+    return array_values($aggregated);
+}
+
 function getOrderBillPresentation(array $order, array $items, ?array $promotion): array {
     $readIds = static function ($value): array {
         if ($value === null || $value === '') return [];
@@ -814,7 +839,9 @@ function getOrderBillPresentation(array $order, array $items, ?array $promotion)
 }
 
 function getPaymentMethodLabel(string $method): string {
-    return $method === 'upi' ? 'Bank Transfer' : $method;
+    if ($method === 'upi') return 'Bank Transfer';
+    if ($method === 'qr') return 'QR Payment';
+    return $method;
 }
 
 function getActivePromotionForProduct(array $product, ?int $timestamp = null): ?array {
@@ -855,6 +882,88 @@ function ensureOrderRefundSchema(): void {
     } catch (Exception $e) {
         // Schema upgrades are best-effort for older installations.
     }
+}
+
+function ensureOrderPaymentAllocationSchema(): void {
+    static $checked = false;
+    if ($checked) return;
+
+    $columns = db()->fetchAll("SHOW COLUMNS FROM orders");
+    $existing = array_column($columns, 'Field');
+    $definitions = [
+        'cash_payment_amount' => 'DECIMAL(10,2) NULL DEFAULT NULL',
+        'card_payment_amount' => 'DECIMAL(10,2) NULL DEFAULT NULL',
+        'bank_transfer_payment_amount' => 'DECIMAL(10,2) NULL DEFAULT NULL',
+        'qr_payment_amount' => 'DECIMAL(10,2) NULL DEFAULT NULL'
+    ];
+    foreach ($definitions as $column => $definition) {
+        if (!in_array($column, $existing, true)) {
+            db()->query("ALTER TABLE orders ADD COLUMN `$column` $definition");
+        }
+    }
+    foreach ($columns as $column) {
+        if ($column['Field'] === 'payment_method' && strpos((string)$column['Type'], "'qr'") === false) {
+            db()->query("ALTER TABLE orders MODIFY payment_method ENUM('cash', 'card', 'upi', 'qr', 'split') NOT NULL DEFAULT 'cash'");
+            break;
+        }
+    }
+
+    ensureCashRegisterQrSalesSchema();
+
+    $checked = true;
+}
+
+function ensureCashRegisterQrSalesSchema(): void {
+    static $checked = false;
+    if ($checked) return;
+
+    $columns = db()->fetchAll("SHOW COLUMNS FROM cash_registers");
+    if (!in_array('total_qr_sales', array_column($columns, 'Field'), true)) {
+        db()->query("ALTER TABLE cash_registers ADD COLUMN total_qr_sales DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER total_upi_sales");
+    }
+
+    $checked = true;
+}
+
+function ensureOrderPaymentEditLogSchema(): void {
+    static $checked = false;
+    if ($checked) return;
+
+    db()->query(
+        "CREATE TABLE IF NOT EXISTS order_payment_edit_logs (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            order_id INT NOT NULL,
+            action_type ENUM('allocation', 'payment_type') NOT NULL,
+            old_accounting_payment_type VARCHAR(32) NOT NULL,
+            new_accounting_payment_type VARCHAR(32) NOT NULL,
+            old_cash_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            new_cash_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            old_card_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            new_card_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            old_bank_transfer_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            new_bank_transfer_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            old_qr_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            new_qr_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            remark TEXT NOT NULL,
+            changed_by_user_id INT NULL,
+            changed_by_name VARCHAR(100) NOT NULL,
+            changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_order_payment_edit_logs_order (order_id, changed_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    );
+
+    $columns = db()->fetchAll("SHOW COLUMNS FROM order_payment_edit_logs");
+    $existing = array_column($columns, 'Field');
+    foreach ([
+        'old_qr_amount' => 'DECIMAL(10,2) NOT NULL DEFAULT 0.00',
+        'new_qr_amount' => 'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+    ] as $column => $definition) {
+        if (!in_array($column, $existing, true)) {
+            db()->query("ALTER TABLE order_payment_edit_logs ADD COLUMN `$column` $definition");
+        }
+    }
+
+    $checked = true;
 }
 
 function ensureOrderDiscountSchema(): void {
@@ -998,13 +1107,36 @@ function jsonResponse(array $data, int $statusCode = 200): void {
 function getCashRegisterSalesSummary(array $shift): array {
     try {
         ensureOrderRefundSchema();
+        ensureOrderPaymentAllocationSchema();
         return db()->fetchOne(
             "SELECT
                 COALESCE(SUM(subtotal), 0) as total_sales,
                 COALESCE(SUM(discount_amount), 0) as total_discount,
                 COALESCE(SUM(subtotal - discount_amount - refund_amount), 0) as net_sales,
-                COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN grand_total - refund_amount ELSE 0 END), 0) as cash_sales,
-                COALESCE(SUM(CASE WHEN payment_method = 'card' THEN grand_total - refund_amount ELSE 0 END), 0) as card_sales
+                COALESCE(SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(cash_payment_amount, 0) * GREATEST(grand_total - COALESCE(refund_amount, 0), 0) / NULLIF(grand_total, 0)
+                    WHEN payment_method = 'cash' THEN GREATEST(grand_total - COALESCE(refund_amount, 0), 0)
+                    ELSE 0
+                END), 0) as cash_sales,
+                COALESCE(SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(card_payment_amount, 0) * GREATEST(grand_total - COALESCE(refund_amount, 0), 0) / NULLIF(grand_total, 0)
+                    WHEN payment_method = 'card' THEN GREATEST(grand_total - COALESCE(refund_amount, 0), 0)
+                    ELSE 0
+                END), 0) as card_sales,
+                COALESCE(SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(bank_transfer_payment_amount, 0) * GREATEST(grand_total - COALESCE(refund_amount, 0), 0) / NULLIF(grand_total, 0)
+                    WHEN payment_method = 'upi' THEN GREATEST(grand_total - COALESCE(refund_amount, 0), 0)
+                    ELSE 0
+                END), 0) as bank_transfer_sales,
+                COALESCE(SUM(CASE
+                    WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                        THEN COALESCE(qr_payment_amount, 0) * GREATEST(grand_total - COALESCE(refund_amount, 0), 0) / NULLIF(grand_total, 0)
+                    WHEN payment_method = 'qr' THEN GREATEST(grand_total - COALESCE(refund_amount, 0), 0)
+                    ELSE 0
+                END), 0) as qr_sales
              FROM orders
              WHERE user_id = :user_id
              AND created_at >= :opening_time
