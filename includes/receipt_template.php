@@ -6,7 +6,7 @@ if (!isset($settings)) {
     $settings = getSettings();
 }
 $currency = $settings['currency_symbol'] ?? 'Rs.';
-$discountAmount = (float)$billPresentation['normal_discount'];
+$discountAmount = max(0, (float)($order['discount_amount'] ?? $billPresentation['normal_discount']));
 $formatReceiptAmount = static function ($amount): string {
     return rtrim(rtrim(number_format((float)$amount, 2, '.', ''), '0'), '.');
 };
@@ -225,8 +225,14 @@ foreach ($receiptPromotions as $receiptPromotion) {
     <div class="text-sm space-y-1">
         <div class="flex justify-between font-normal">
             <span>Subtotal:</span>
-            <span> <?= number_format(max(0, (float)$order['grand_total'] - (float)($order['tax_amount'] ?? 0) - (float)($order['service_charge'] ?? 0)), 2) ?></span>
+            <span> <?= number_format((float)($order['subtotal'] ?? 0), 2) ?></span>
         </div>
+        <?php if ($discountAmount > 0): ?>
+        <div class="flex justify-between font-normal">
+            <span>Discount:</span>
+            <span>-<?= number_format($discountAmount, 2) ?></span>
+        </div>
+        <?php endif; ?>
         <div class="flex justify-between text-sm font-black pt-0.5">
             <span>Total:</span>
             <span><?= number_format($order['grand_total'], 2) ?></span>
