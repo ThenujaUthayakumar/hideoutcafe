@@ -4,6 +4,7 @@
  */
 require_once __DIR__ . '/config/functions.php';
 requireAuth();
+ensureOrderPaymentAllocationSchema();
 
 $title = 'Orders & Sales';
 $settings = getSettings();
@@ -21,18 +22,58 @@ $paymentCustomers = db()->fetchAll(
      ORDER BY name ASC
      LIMIT 100"
 );
-$statusFilter = $_SERVER['REQUEST_METHOD'] === 'POST' ? ($_POST['status'] ?? 'all') : ($_GET['status'] ?? 'all');
-if (!in_array($statusFilter, ['all', 'paid', 'unpaid', 'refunded', 'partially_refunded'], true)) {
-    $statusFilter = 'all';
+$filterInput = $_GET;
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    parse_str((string)($_POST['return_query'] ?? ''), $filterInput);
 }
-$statusRedirect = $statusFilter === 'all' ? '' : '?status=' . rawurlencode($statusFilter);
+$normalizeFilterValues = static function ($value, array $allowed): array {
+    if (!is_array($value)) {
+        $value = $value === null || $value === '' || $value === 'all' ? [] : [$value];
+    }
+    return array_values(array_unique(array_filter($value, static function ($item) use ($allowed) {
+        return is_string($item) && in_array($item, $allowed, true);
+    })));
+};
+$startDate = $filterInput['start_date'] ?? date('Y-m-d');
+$endDate = $filterInput['end_date'] ?? date('Y-m-d');
+$startDate = is_string($startDate) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $startDate) ? $startDate : date('Y-m-d');
+$endDate = is_string($endDate) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $endDate) ? $endDate : date('Y-m-d');
+if ($startDate > $endDate) {
+    [$startDate, $endDate] = [$endDate, $startDate];
+}
+$typeFilter = $normalizeFilterValues($filterInput['type'] ?? [], ['dine_in', 'takeaway', 'delivery']);
+$payFilter = $normalizeFilterValues($filterInput['payment'] ?? [], ['cash', 'card', 'upi', 'qr', 'split']);
+$statusFilter = $normalizeFilterValues($filterInput['status'] ?? [], ['paid', 'unpaid', 'refunded', 'partially_refunded']);
+$userFilter = [];
+foreach ((array)($filterInput['user_id'] ?? []) as $userId) {
+    if ((is_string($userId) || is_int($userId)) && ctype_digit((string)$userId) && (int)$userId > 0) {
+        $userFilter[] = (int)$userId;
+    }
+}
+$userFilter = array_values(array_unique($userFilter));
+$search = trim(is_string($filterInput['q'] ?? '') ? $filterInput['q'] : '');
+$page = max(1, (int)($filterInput['page'] ?? 1));
+$filterParams = ['start_date' => $startDate, 'end_date' => $endDate];
+foreach (['type' => $typeFilter, 'payment' => $payFilter, 'status' => $statusFilter, 'user_id' => $userFilter] as $filterName => $filterValues) {
+    if ($filterValues) {
+        $filterParams[$filterName] = $filterValues;
+    }
+}
+if ($search !== '') {
+    $filterParams['q'] = $search;
+}
+if ($page > 1) {
+    $filterParams['page'] = $page;
+}
+$orderListQuery = http_build_query($filterParams);
+$statusRedirect = '?' . $orderListQuery;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'record_payment') {
     $db = db();
     $orderId = (int)($_POST['order_id'] ?? 0);
     $paymentMethod = $_POST['payment_method'] ?? '';
     $paidAmountInput = $_POST['paid_amount'] ?? '';
-    $allowedPaymentMethods = ['cash', 'card', 'upi'];
+    $allowedPaymentMethods = ['cash', 'card', 'upi', 'qr'];
 
     try {
         if (!hasRole([ROLE_ADMIN, ROLE_MANAGER, ROLE_CASHIER])) {
@@ -293,23 +334,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'recor
             throw new Exception('Cash received must cover the full bill amount.');
         }
         if ($paymentMethod !== 'cash' && abs($paidAmount - $grandTotal) > 0.009) {
-            throw new Exception('For card or bank transfer, enter the exact bill amount.');
+            throw new Exception('For card, bank transfer, or QR payment, enter the exact bill amount.');
         }
 
         $changeAmount = $paymentMethod === 'cash' ? max(0, $paidAmount - $grandTotal) : 0;
         $db->query(
-            "UPDATE orders SET payment_method = :payment_method, paid_amount = :paid_amount, change_amount = :change_amount, payment_status = 'paid' WHERE id = :id",
+            "UPDATE orders
+             SET payment_method = :payment_method,
+                 paid_amount = :paid_amount,
+                 change_amount = :change_amount,
+                 cash_payment_amount = :cash_payment_amount,
+                 card_payment_amount = :card_payment_amount,
+                 bank_transfer_payment_amount = :bank_transfer_payment_amount,
+                 qr_payment_amount = :qr_payment_amount,
+                 payment_status = 'paid'
+             WHERE id = :id",
             [
                 ':payment_method' => $paymentMethod,
                 ':paid_amount' => $paidAmount,
                 ':change_amount' => $changeAmount,
+                ':cash_payment_amount' => $paymentMethod === 'cash' ? $grandTotal : 0,
+                ':card_payment_amount' => $paymentMethod === 'card' ? $grandTotal : 0,
+                ':bank_transfer_payment_amount' => $paymentMethod === 'upi' ? $grandTotal : 0,
+                ':qr_payment_amount' => $paymentMethod === 'qr' ? $grandTotal : 0,
                 ':id' => $orderId
             ]
         );
 
         $activeShift = getOpenCashRegister();
         if ($activeShift) {
-            $column = $paymentMethod === 'card' ? 'total_card_sales' : ($paymentMethod === 'upi' ? 'total_upi_sales' : 'total_cash_sales');
+            $column = $paymentMethod === 'card'
+                ? 'total_card_sales'
+                : ($paymentMethod === 'upi'
+                    ? 'total_upi_sales'
+                    : ($paymentMethod === 'qr' ? 'total_qr_sales' : 'total_cash_sales'));
             $db->query(
                 "UPDATE cash_registers SET $column = $column + :amount WHERE id = :shift_id",
                 [':amount' => $grandTotal, ':shift_id' => $activeShift['id']]
@@ -423,7 +481,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $shift = getOpenCashRegister();
             if ($shift && (int)$shift['user_id'] === (int)$order['user_id'] && strtotime($order['created_at']) >= strtotime($shift['opening_time'])) {
-                $column = $order['payment_method'] === 'card' ? 'total_card_sales' : ($order['payment_method'] === 'upi' ? 'total_upi_sales' : 'total_cash_sales');
+                $column = $order['payment_method'] === 'card'
+                    ? 'total_card_sales'
+                    : ($order['payment_method'] === 'upi'
+                        ? 'total_upi_sales'
+                        : ($order['payment_method'] === 'qr' ? 'total_qr_sales' : 'total_cash_sales'));
                 $db->query("UPDATE cash_registers SET $column = GREATEST(0, $column - :amount) WHERE id = :shift_id", [':amount' => $refundAmount, ':shift_id' => $shift['id']]);
             }
 
@@ -481,20 +543,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Filter query
-$startDate = $_GET['start_date'] ?? date('Y-m-d');
-$endDate = $_GET['end_date'] ?? date('Y-m-d');
-$startDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $startDate) ? $startDate : date('Y-m-d');
-$endDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $endDate) ? $endDate : date('Y-m-d');
-if ($startDate > $endDate) {
-    [$startDate, $endDate] = [$endDate, $startDate];
-}
-$typeFilter = $_GET['type'] ?? 'all';
-$payFilter  = $_GET['payment'] ?? 'all';
-$userFilter = (int)($_GET['user_id'] ?? 0);
-$search     = trim($_GET['q'] ?? '');
 $perPage = 10;
-$page = max(1, (int)($_GET['page'] ?? 1));
 
 $users = [];
 if (!$isCashier) {
@@ -514,28 +563,48 @@ $sql = "SELECT o.*,
         WHERE 1=1";
 $params = [];
 
+$userPlaceholders = [];
 if ($isCashier) {
     $sql .= " AND o.user_id = :user_id";
     $params[':user_id'] = $currentUser['id'];
-} elseif ($userFilter > 0) {
-    $sql .= " AND o.user_id = :user_filter";
-    $params[':user_filter'] = $userFilter;
+} elseif ($userFilter) {
+    foreach ($userFilter as $index => $userId) {
+        $placeholder = ':user_filter_' . $index;
+        $userPlaceholders[] = $placeholder;
+        $params[$placeholder] = $userId;
+    }
+    $sql .= ' AND o.user_id IN (' . implode(', ', $userPlaceholders) . ')';
 }
 
 $sql .= " AND DATE(o.created_at) BETWEEN :start_date AND :end_date";
 $params[':start_date'] = $startDate;
 $params[':end_date'] = $endDate;
-if ($typeFilter !== 'all') {
-    $sql .= " AND o.order_type = :t";
-    $params[':t'] = $typeFilter;
+if ($typeFilter) {
+    $placeholders = [];
+    foreach ($typeFilter as $index => $type) {
+        $placeholder = ':type_' . $index;
+        $placeholders[] = $placeholder;
+        $params[$placeholder] = $type;
+    }
+    $sql .= ' AND o.order_type IN (' . implode(', ', $placeholders) . ')';
 }
-if ($payFilter !== 'all') {
-    $sql .= " AND o.payment_method = :p";
-    $params[':p'] = $payFilter;
+if ($payFilter) {
+    $placeholders = [];
+    foreach ($payFilter as $index => $payment) {
+        $placeholder = ':payment_' . $index;
+        $placeholders[] = $placeholder;
+        $params[$placeholder] = $payment;
+    }
+    $sql .= ' AND o.payment_method IN (' . implode(', ', $placeholders) . ')';
 }
-if ($statusFilter !== 'all') {
-    $sql .= " AND o.payment_status = :status";
-    $params[':status'] = $statusFilter;
+if ($statusFilter) {
+    $placeholders = [];
+    foreach ($statusFilter as $index => $status) {
+        $placeholder = ':status_' . $index;
+        $placeholders[] = $placeholder;
+        $params[$placeholder] = $status;
+    }
+    $sql .= ' AND o.payment_status IN (' . implode(', ', $placeholders) . ')';
 }
 if (!empty($search)) {
     $sql .= " AND (o.invoice_no LIKE :order_invoice OR c.name LIKE :order_customer OR c.phone LIKE :order_phone)";
@@ -562,27 +631,47 @@ $summarySql = "SELECT COUNT(o.id) as total_count,
                WHERE DATE(o.created_at) BETWEEN :summary_start_date AND :summary_end_date
                  AND o.order_status != 'cancelled'";
 $summaryParams = [':summary_start_date' => $startDate, ':summary_end_date' => $endDate];
-if ($statusFilter === 'all') {
+if (!$statusFilter) {
     $summarySql .= " AND o.payment_status IN ('paid', 'partially_refunded')";
 }
 if ($isCashier) {
     $summarySql .= " AND o.user_id = :summary_user_id";
     $summaryParams[':summary_user_id'] = $currentUser['id'];
-} elseif ($userFilter > 0) {
-    $summarySql .= " AND o.user_id = :summary_user_filter";
-    $summaryParams[':summary_user_filter'] = $userFilter;
+} elseif ($userFilter) {
+    $placeholders = [];
+    foreach ($userFilter as $index => $userId) {
+        $placeholder = ':summary_user_filter_' . $index;
+        $placeholders[] = $placeholder;
+        $summaryParams[$placeholder] = $userId;
+    }
+    $summarySql .= ' AND o.user_id IN (' . implode(', ', $placeholders) . ')';
 }
-if ($typeFilter !== 'all') {
-    $summarySql .= " AND o.order_type = :summary_type";
-    $summaryParams[':summary_type'] = $typeFilter;
+if ($typeFilter) {
+    $placeholders = [];
+    foreach ($typeFilter as $index => $type) {
+        $placeholder = ':summary_type_' . $index;
+        $placeholders[] = $placeholder;
+        $summaryParams[$placeholder] = $type;
+    }
+    $summarySql .= ' AND o.order_type IN (' . implode(', ', $placeholders) . ')';
 }
-if ($payFilter !== 'all') {
-    $summarySql .= " AND o.payment_method = :summary_payment";
-    $summaryParams[':summary_payment'] = $payFilter;
+if ($payFilter) {
+    $placeholders = [];
+    foreach ($payFilter as $index => $payment) {
+        $placeholder = ':summary_payment_' . $index;
+        $placeholders[] = $placeholder;
+        $summaryParams[$placeholder] = $payment;
+    }
+    $summarySql .= ' AND o.payment_method IN (' . implode(', ', $placeholders) . ')';
 }
-if ($statusFilter !== 'all') {
-    $summarySql .= " AND o.payment_status = :summary_status";
-    $summaryParams[':summary_status'] = $statusFilter;
+if ($statusFilter) {
+    $placeholders = [];
+    foreach ($statusFilter as $index => $status) {
+        $placeholder = ':summary_status_' . $index;
+        $placeholders[] = $placeholder;
+        $summaryParams[$placeholder] = $status;
+    }
+    $summarySql .= ' AND o.payment_status IN (' . implode(', ', $placeholders) . ')';
 }
 if (!empty($search)) {
     $summarySql .= " AND (o.invoice_no LIKE :summary_invoice OR c.name LIKE :summary_customer OR c.phone LIKE :summary_phone)";
@@ -593,6 +682,33 @@ if (!empty($search)) {
 $dailySummary = db()->fetchOne($summarySql, $summaryParams);
 
 $netAmount = (float)($dailySummary['net_sales'] ?? 0);
+$renderFilterDropdown = static function (string $fieldName, string $allLabel, array $options, array $selected): string {
+    $selectedValues = array_map('strval', $selected);
+    $selectedCount = count($selectedValues);
+    $buttonLabel = $selectedCount === 0
+        ? $allLabel
+        : ($selectedCount === 1 ? ($options[$selectedValues[0]] ?? '1 selected') : $selectedCount . ' selected');
+
+    ob_start();
+    ?>
+    <details class="order-filter-dropdown relative">
+        <summary class="flex w-full cursor-pointer list-none items-center justify-between gap-2 rounded-xl border border-stone-700 bg-stone-800 px-3 py-2 text-left text-white">
+            <span data-filter-label data-all-label="<?= e($allLabel) ?>" class="truncate"><?= e($buttonLabel) ?></span>
+            <i class="fa-solid fa-chevron-down shrink-0 text-[10px] text-stone-400"></i>
+        </summary>
+        <div class="order-filter-menu absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto rounded-xl border border-stone-700 bg-stone-900 p-2 shadow-xl">
+            <?php foreach ($options as $value => $label): ?>
+            <label class="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-stone-200 transition hover:bg-stone-800">
+                <input type="checkbox" name="<?= e($fieldName) ?>[]" value="<?= e((string)$value) ?>" <?= in_array((string)$value, $selectedValues, true) ? 'checked' : '' ?> class="h-4 w-4 rounded border-stone-600 bg-stone-800 text-red-600 focus:ring-red-600">
+                <span><?= e($label) ?></span>
+            </label>
+            <?php endforeach; ?>
+            <p class="px-2.5 pb-1 pt-2 text-[10px] text-stone-500">Choose none for all</p>
+        </div>
+    </details>
+    <?php
+    return (string)ob_get_clean();
+};
 
 require_once __DIR__ . '/includes/header.php';
 require_once __DIR__ . '/includes/sidebar.php';
@@ -615,6 +731,10 @@ require_once __DIR__ . '/includes/sidebar.php';
 
         <!-- Filter Bar -->
         <div class="bg-stone-900 border border-stone-800 p-4 rounded-2xl shadow-lg">
+            <style>
+                .order-filter-dropdown:not([open]) .order-filter-menu { display: none; }
+                .order-filter-dropdown > summary::-webkit-details-marker { display: none; }
+            </style>
             <form method="GET" action="orders.php" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-3 text-xs">
                 <div>
                     <label class="block font-bold text-stone-300 mb-1">From</label>
@@ -626,43 +746,41 @@ require_once __DIR__ . '/includes/sidebar.php';
                 </div>
                 <div>
                     <label class="block font-bold text-stone-300 mb-1">Order Type</label>
-                    <select name="type" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-white">
-                        <option value="all">All Types</option>
-                        <option value="dine_in" <?= $typeFilter === 'dine_in' ? 'selected' : '' ?>>Dine-In</option>
-                        <option value="takeaway" <?= $typeFilter === 'takeaway' ? 'selected' : '' ?>>Takeaway</option>
-                        <option value="delivery" <?= $typeFilter === 'delivery' ? 'selected' : '' ?>>Delivery</option>
-                    </select>
+                    <?= $renderFilterDropdown('type', 'All Types', [
+                        'dine_in' => 'Dine-In',
+                        'takeaway' => 'Takeaway',
+                        'delivery' => 'Delivery'
+                    ], $typeFilter) ?>
                 </div>
                 <div>
                     <label class="block font-bold text-stone-300 mb-1">Payment</label>
-                    <select name="payment" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-white">
-                        <option value="all">All Payments</option>
-                        <option value="cash" <?= $payFilter === 'cash' ? 'selected' : '' ?>>Cash</option>
-                        <option value="card" <?= $payFilter === 'card' ? 'selected' : '' ?>>Card / POS</option>
-                        <option value="upi" <?= $payFilter === 'upi' ? 'selected' : '' ?>>Bank Transfer</option>
-                    </select>
+                    <?= $renderFilterDropdown('payment', 'All Payments', [
+                        'cash' => 'Cash',
+                        'card' => 'Card',
+                        'upi' => 'Bank Transfer',
+                        'qr' => 'QR Payment',
+                        'split' => 'Split'
+                    ], $payFilter) ?>
                 </div>
                 <div>
                     <label class="block font-bold text-stone-300 mb-1">Payment Status</label>
-                    <select name="status" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-white">
-                        <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All Payment Statuses</option>
-                        <option value="paid" <?= $statusFilter === 'paid' ? 'selected' : '' ?>>Paid</option>
-                        <option value="unpaid" <?= $statusFilter === 'unpaid' ? 'selected' : '' ?>>Unpaid</option>
-                        <option value="partially_refunded" <?= $statusFilter === 'partially_refunded' ? 'selected' : '' ?>>Partially Refunded</option>
-                        <option value="refunded" <?= $statusFilter === 'refunded' ? 'selected' : '' ?>>Refunded</option>
-                    </select>
+                    <?= $renderFilterDropdown('status', 'All Payment Statuses', [
+                        'paid' => 'Paid',
+                        'unpaid' => 'Unpaid',
+                        'partially_refunded' => 'Partially Refunded',
+                        'refunded' => 'Refunded'
+                    ], $statusFilter) ?>
                 </div>
                 <?php if (!$isCashier): ?>
                 <div>
                     <label class="block font-bold text-stone-300 mb-1">User</label>
-                    <select name="user_id" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-white">
-                        <option value="0">All Users</option>
-                        <?php foreach ($users as $user): ?>
-                            <option value="<?= (int)$user['id'] ?>" <?= $userFilter === (int)$user['id'] ? 'selected' : '' ?>>
-                                <?= e($user['name']) ?> (<?= e(ucfirst($user['role'])) ?>)
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
+                    <?php
+                    $userFilterOptions = [];
+                    foreach ($users as $user) {
+                        $userFilterOptions[(string)(int)$user['id']] = $user['name'] . ' (' . ucfirst($user['role']) . ')';
+                    }
+                    ?>
+                    <?= $renderFilterDropdown('user_id', 'All Users', $userFilterOptions, $userFilter) ?>
                 </div>
                 <?php endif; ?>
                 <div>
@@ -673,11 +791,53 @@ require_once __DIR__ . '/includes/sidebar.php';
                     <button type="submit" class="w-full py-2 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl shadow-md transition">
                         <i class="fa-solid fa-filter mr-1"></i> Filter
                     </button>
-                    <?php if ($search !== '' || $typeFilter !== 'all' || $payFilter !== 'all' || $statusFilter !== 'all' || $userFilter > 0 || $startDate !== date('Y-m-d') || $endDate !== date('Y-m-d')): ?>
+                    <?php if ($search !== '' || $typeFilter || $payFilter || $statusFilter || $userFilter || $startDate !== date('Y-m-d') || $endDate !== date('Y-m-d')): ?>
                         <a href="<?= BASE_URL ?>/orders.php" class="w-full py-2 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold rounded-xl text-center transition">Clear</a>
                     <?php endif; ?>
                 </div>
             </form>
+            <script>
+                (function () {
+                    const dropdowns = Array.from(document.querySelectorAll('.order-filter-dropdown'));
+                    dropdowns.forEach(dropdown => {
+                        const label = dropdown.querySelector('[data-filter-label]');
+                        const checkboxes = Array.from(dropdown.querySelectorAll('input[type="checkbox"]'));
+                        const updateLabel = () => {
+                            const selected = checkboxes.filter(checkbox => checkbox.checked);
+                            label.textContent = selected.length === 0
+                                ? label.dataset.allLabel
+                                : selected.length === 1
+                                    ? selected[0].parentElement.querySelector('span').textContent
+                                    : `${selected.length} selected`;
+                        };
+
+                        checkboxes.forEach(checkbox => checkbox.addEventListener('change', updateLabel));
+                        dropdown.addEventListener('toggle', () => {
+                            if (dropdown.open) {
+                                dropdowns.forEach(other => {
+                                    if (other !== dropdown) other.open = false;
+                                });
+                            }
+                        });
+                    });
+
+                    document.addEventListener('click', event => {
+                        dropdowns.forEach(dropdown => {
+                            if (!dropdown.contains(event.target)) dropdown.open = false;
+                        });
+                    });
+                    document.addEventListener('keydown', event => {
+                        if (event.key === 'Escape') {
+                            dropdowns.forEach(dropdown => {
+                                if (dropdown.open) {
+                                    dropdown.open = false;
+                                    dropdown.querySelector('summary').focus();
+                                }
+                            });
+                        }
+                    });
+                })();
+            </script>
         </div>
 
         <!-- KPI Strip -->
@@ -766,9 +926,30 @@ require_once __DIR__ . '/includes/sidebar.php';
                                     <?php
                                     $paymentStatusClass = 'bg-amber-950 text-amber-300 border border-amber-800';
                                     $paymentStatusLabel = 'unpaid';
+                                    $gridPaymentAllocation = [];
                                     if ($o['payment_status'] === 'paid') {
                                         $paymentStatusClass = 'bg-stone-800 text-stone-300 border border-stone-700';
                                         $paymentStatusLabel = getPaymentMethodLabel($o['payment_method']);
+                                        $hasSavedAllocation = $o['cash_payment_amount'] !== null
+                                            || $o['card_payment_amount'] !== null
+                                            || $o['bank_transfer_payment_amount'] !== null
+                                            || $o['qr_payment_amount'] !== null;
+                                        if ($hasSavedAllocation) {
+                                            $gridPaymentAllocation = [
+                                                'Cash' => (float)($o['cash_payment_amount'] ?? 0),
+                                                'Card' => (float)($o['card_payment_amount'] ?? 0),
+                                                'Bank Transfer' => (float)($o['bank_transfer_payment_amount'] ?? 0),
+                                                'QR Payment' => (float)($o['qr_payment_amount'] ?? 0)
+                                            ];
+                                        } elseif ($o['payment_method'] === 'cash') {
+                                            $gridPaymentAllocation = ['Cash' => (float)$o['grand_total']];
+                                        } elseif ($o['payment_method'] === 'card') {
+                                            $gridPaymentAllocation = ['Card' => (float)$o['grand_total']];
+                                        } elseif ($o['payment_method'] === 'upi') {
+                                            $gridPaymentAllocation = ['Bank Transfer' => (float)$o['grand_total']];
+                                        } elseif ($o['payment_method'] === 'qr') {
+                                            $gridPaymentAllocation = ['QR Payment' => (float)$o['grand_total']];
+                                        }
                                     } elseif ($o['payment_status'] === 'partially_refunded') {
                                         $paymentStatusClass = 'bg-orange-950 text-orange-300 border border-orange-800';
                                         $paymentStatusLabel = 'Partially Refunded';
@@ -777,7 +958,19 @@ require_once __DIR__ . '/includes/sidebar.php';
                                         $paymentStatusLabel = 'Refunded';
                                     }
                                     ?>
-                                    <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase <?= $paymentStatusClass ?>"><?= e($paymentStatusLabel) ?></span>
+                                    <?php if ($o['payment_status'] === 'paid' && array_filter($gridPaymentAllocation)): ?>
+                                        <div class="space-y-1">
+                                            <?php foreach ($gridPaymentAllocation as $methodLabel => $allocatedAmount): ?>
+                                                <?php if ($allocatedAmount > 0): ?>
+                                                <span class="block rounded border border-stone-700 bg-stone-800 px-2 py-1 text-[10px] font-extrabold uppercase text-stone-200">
+                                                    <?= e($methodLabel) ?> <?= e($currency) ?> <?= number_format($allocatedAmount, 2) ?>
+                                                </span>
+                                                <?php endif; ?>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    <?php else: ?>
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase <?= $paymentStatusClass ?>"><?= e($paymentStatusLabel) ?></span>
+                                    <?php endif; ?>
                                 </td>
                                 <td class="p-3.5">
                                     <?php
@@ -795,9 +988,14 @@ require_once __DIR__ . '/includes/sidebar.php';
                                 </td>
                                 <td class="p-3.5 text-center">
                                     <div class="flex items-center justify-center gap-1">
-                                        <a href="<?= BASE_URL ?>/order_view.php?id=<?= $o['id'] ?><?= $statusFilter !== 'all' ? '&amp;status=' . rawurlencode($statusFilter) : '' ?>" class="p-1.5 hover:bg-stone-800 rounded-lg text-stone-300 transition" title="View Full Invoice">
+                                        <a href="<?= e(BASE_URL . '/order_view.php?id=' . (int)$o['id'] . '&' . $orderListQuery) ?>" class="p-1.5 hover:bg-stone-800 rounded-lg text-stone-300 transition" title="View Full Invoice">
                                             <i class="fa-solid fa-eye"></i>
                                         </a>
+                                        <?php if (in_array($o['payment_status'], ['paid', 'partially_refunded'], true) && $o['order_status'] !== 'cancelled' && hasRole(ROLE_ADMIN)): ?>
+                                            <a href="<?= e(BASE_URL . '/order_payment_edit.php?id=' . (int)$o['id'] . '&' . $orderListQuery) ?>" class="p-1.5 hover:bg-sky-950/60 rounded-lg text-sky-400 transition" title="Edit Accounting Payment" aria-label="Edit accounting payment for invoice <?= e($o['invoice_no']) ?>">
+                                                <i class="fa-solid  fa-wallet"></i>
+                                            </a>
+                                        <?php endif; ?>
                                         <a href="<?= BASE_URL ?>/print_receipt.php?id=<?= $o['id'] ?>&amp;copy=<?= $o['payment_status'] === 'paid' ? 'main' : 'kitchen' ?>" target="_blank" class="p-1.5 hover:bg-stone-800 rounded-lg text-red-400 transition" title="<?= $o['payment_status'] === 'paid' ? 'Reprint Customer Bill' : 'Reprint Kitchen Ticket' ?>">
                                             <i class="fa-solid fa-print"></i>
                                         </a>
@@ -825,7 +1023,7 @@ require_once __DIR__ . '/includes/sidebar.php';
                     </tbody>
                 </table>
             </div>
-            <?= renderPagination($page, $totalOrders, $perPage, ['start_date' => $startDate, 'end_date' => $endDate, 'type' => $typeFilter, 'payment' => $payFilter, 'status' => $statusFilter, 'user_id' => $userFilter, 'q' => $search], true) ?>
+            <?= renderPagination($page, $totalOrders, $perPage, $filterParams, true) ?>
         </div>
 
     </div>
@@ -845,7 +1043,7 @@ require_once __DIR__ . '/includes/sidebar.php';
         <form id="order-payment-form" method="POST" action="orders.php" class="flex-1 overflow-y-auto">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="record_payment">
-            <input type="hidden" name="status" value="<?= e($statusFilter) ?>">
+            <input type="hidden" name="return_query" value="<?= e($orderListQuery) ?>">
             <input type="hidden" name="order_id" id="order-payment-id">
             <input type="hidden" name="payment_method" id="order-payment-method" value="cash">
             <input type="hidden" name="customer_id" id="order-payment-customer-id" value="">
@@ -935,15 +1133,18 @@ require_once __DIR__ . '/includes/sidebar.php';
                 <span class="text-xs font-bold uppercase tracking-widest text-red-400">Total Payable</span>
                 <h2 class="mt-1 text-3xl font-black"><?= e($currency) ?> <span id="order-payment-total">0.00</span></h2>
             </div>
-            <div class="mt-4 grid grid-cols-3 gap-2">
+            <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <button type="button" onclick="setGridPaymentMethod('cash')" data-payment-method="cash" class="grid-payment-method rounded-2xl border-2 border-red-600 bg-red-950/60 py-3 text-xs font-bold text-white transition">
                     <i class="fa-solid fa-money-bill-wave mb-1 block text-lg text-red-400"></i>Cash
                 </button>
                 <button type="button" onclick="setGridPaymentMethod('card')" data-payment-method="card" class="grid-payment-method rounded-2xl border-2 border-stone-800 bg-stone-800 py-3 text-xs font-bold text-stone-300 transition hover:border-red-600">
-                    <i class="fa-solid fa-credit-card mb-1 block text-lg"></i>Card / POS
+                    <i class="fa-solid fa-credit-card mb-1 block text-lg"></i>Card
                 </button>
                 <button type="button" onclick="setGridPaymentMethod('upi')" data-payment-method="upi" class="grid-payment-method rounded-2xl border-2 border-stone-800 bg-stone-800 py-3 text-xs font-bold text-stone-300 transition hover:border-red-600">
                     <i class="fa-solid fa-building-columns mb-1 block text-lg"></i>Bank Transfer
+                </button>
+                <button type="button" onclick="setGridPaymentMethod('qr')" data-payment-method="qr" class="grid-payment-method rounded-2xl border-2 border-stone-800 bg-stone-800 py-3 text-xs font-bold text-stone-300 transition hover:border-red-600">
+                    <i class="fa-solid fa-qrcode mb-1 block text-lg"></i>QR Payment
                 </button>
             </div>
             <label id="order-payment-amount-label" for="order-payment-amount" class="mb-1 mt-4 block text-xs font-bold text-stone-300">Cash Given (<?= e($currency) ?>)</label>
@@ -967,7 +1168,7 @@ require_once __DIR__ . '/includes/sidebar.php';
     <input type="hidden" name="action" value="cancel_order">
     <input type="hidden" name="order_id" id="void_order_id">
     <input type="hidden" name="cancel_reason" id="void_cancel_reason">
-    <input type="hidden" name="status" value="<?= e($statusFilter) ?>">
+    <input type="hidden" name="return_query" value="<?= e($orderListQuery) ?>">
 </form>
 
 <form id="refund-order-form" method="POST" action="orders.php" class="hidden">
@@ -975,7 +1176,7 @@ require_once __DIR__ . '/includes/sidebar.php';
     <input type="hidden" name="order_id" id="refund_order_id">
     <input type="hidden" name="refund_amount" id="refund_amount">
     <input type="hidden" name="refund_reason" id="refund_reason">
-    <input type="hidden" name="status" value="<?= e($statusFilter) ?>">
+    <input type="hidden" name="return_query" value="<?= e($orderListQuery) ?>">
 </form>
 
 <div id="refund-order-modal" class="modal-overlay fixed inset-0 z-[70] hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
@@ -1299,8 +1500,10 @@ function setGridPaymentMethod(method) {
     const amountInput = document.getElementById('order-payment-amount');
     amountInput.min = activeGridPaymentTotal.toFixed(2);
     if (method === 'cash') {
+        amountInput.readOnly = false;
         amountInput.removeAttribute('max');
     } else {
+        amountInput.readOnly = true;
         amountInput.max = activeGridPaymentTotal.toFixed(2);
         amountInput.value = activeGridPaymentTotal.toFixed(2);
     }
@@ -1312,7 +1515,7 @@ function setGridPaymentMethod(method) {
         method === 'cash' ? `Cash Given (<?= e($currency) ?>)` : `Amount Charged (<?= e($currency) ?>)`;
     document.getElementById('grid-payment-help').textContent = method === 'cash'
         ? 'Enter the cash received. Any extra amount is calculated as change.'
-        : 'Enter the amount charged to the card or bank transfer. It must match the bill total.';
+        : 'Enter the amount paid by card, bank transfer, or QR. It must match the bill total.';
     updateGridPaymentChange();
 }
 

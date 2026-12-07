@@ -10,8 +10,8 @@ $currentShiftExpenses = $currentShift ? getCashRegisterExpenseTotal($currentShif
 $currentShiftSales = $currentShift ? getCashRegisterSalesSummary($currentShift) : [];
 $currentShiftExpectedCash = $currentShift
     ? (float)$currentShift['opening_cash']
-        + (float)($currentShiftSales['total_sales'] ?? 0)
-        - (float)($currentShiftSales['total_discount'] ?? 0)
+        + (float)($currentShiftSales['cash_sales'] ?? 0)
+        - (float)$currentShiftExpenses
     : 0;
 ?>
     </div><!-- End flex-1 container -->
@@ -46,11 +46,19 @@ $currentShiftExpectedCash = $currentShift
                         </div>
                         <div class="flex justify-between text-xs font-semibold text-stone-600">
                             <span>Cash Sales This Shift:</span>
-                            <span class="font-bold text-emerald-700">+<?= e($currency) ?><?= number_format($currentShift['total_cash_sales'], 2) ?></span>
+                            <span class="font-bold text-emerald-700">+<?= e($currency) ?><?= number_format((float)($currentShiftSales['cash_sales'] ?? 0), 2) ?></span>
                         </div>
                         <div class="flex justify-between text-xs font-semibold text-stone-600">
                             <span>Card Sales This Shift:</span>
-                            <span class="font-bold text-sky-700"><?= e($currency) ?><?= number_format($currentShift['total_card_sales'], 2) ?></span>
+                            <span class="font-bold text-sky-700"><?= e($currency) ?><?= number_format((float)($currentShiftSales['card_sales'] ?? 0), 2) ?></span>
+                        </div>
+                        <div class="flex justify-between text-xs font-semibold text-stone-600">
+                            <span>Bank Transfer Sales This Shift:</span>
+                            <span class="font-bold text-indigo-700"><?= e($currency) ?><?= number_format((float)($currentShiftSales['bank_transfer_sales'] ?? 0), 2) ?></span>
+                        </div>
+                        <div class="flex justify-between text-xs font-semibold text-stone-600">
+                            <span>QR Payment Sales This Shift:</span>
+                            <span class="font-bold text-violet-700"><?= e($currency) ?><?= number_format((float)($currentShiftSales['qr_sales'] ?? 0), 2) ?></span>
                         </div>
                         <div class="flex justify-between text-xs font-semibold text-stone-600">
                             <span>Expenses This Shift:</span>

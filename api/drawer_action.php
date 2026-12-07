@@ -68,8 +68,8 @@ if ($action === 'close_shift') {
         $shiftSales = getCashRegisterSalesSummary($activeShift);
         $expenseAmount = getCashRegisterExpenseTotal($activeShift);
         $expectedCash = (float)$activeShift['opening_cash']
-            + (float)($shiftSales['total_sales'] ?? 0)
-            - (float)($shiftSales['total_discount'] ?? 0);
+            + (float)($shiftSales['cash_sales'] ?? 0)
+            - $expenseAmount;
     $diff = $closingCash - $expectedCash;
 
     db()->query(

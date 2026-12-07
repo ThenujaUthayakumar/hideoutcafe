@@ -9,6 +9,7 @@ $title = 'Reports & Analytics';
 $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? '$';
 ensureOrderRefundSchema();
+ensureOrderPaymentAllocationSchema();
 
 $defaultStartDateTime = date('Y-m-d\T00:00');
 $defaultEndDateTime = date('Y-m-d\TH:i');
@@ -58,7 +59,7 @@ if ($export === 'csv') {
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename=cafe_sales_report_' . $startDate . '_to_' . $endDate . '.csv');
     $output = fopen('php://output', 'w');
-    fputcsv($output, ['Invoice No', 'Date & Time', 'Order Type', 'Table', 'Cashier', 'Customer', 'Payment Method', 'Subtotal', 'Discount', 'Refund Amount', 'Net Amount', 'Service Charge', 'Grand Total', 'Status', 'Refund Remark']);
+    fputcsv($output, ['Invoice No', 'Date & Time', 'Order Type', 'Table', 'Cashier', 'Customer', 'Invoice Payment Method', 'Cash Allocation', 'Card Allocation', 'Bank Transfer Allocation', 'QR Payment Allocation', 'Subtotal', 'Discount', 'Refund Amount', 'Net Amount', 'Service Charge', 'Grand Total', 'Status', 'Refund Remark']);
 
     $exportOrders = db()->fetchAll(
         "SELECT o.*, t.name as table_name, u.name as cashier_name, c.name as customer_name 
@@ -72,6 +73,23 @@ if ($export === 'csv') {
     );
 
     foreach ($exportOrders as $row) {
+        $hasPaymentAllocation = $row['cash_payment_amount'] !== null
+            || $row['card_payment_amount'] !== null
+            || $row['bank_transfer_payment_amount'] !== null
+            || $row['qr_payment_amount'] !== null;
+        $isPaidOrder = in_array($row['payment_status'], ['paid', 'partially_refunded', 'refunded'], true);
+        $cashAllocation = $hasPaymentAllocation
+            ? (float)($row['cash_payment_amount'] ?? 0)
+            : ($isPaidOrder && $row['payment_method'] === 'cash' ? (float)$row['grand_total'] : 0);
+        $cardAllocation = $hasPaymentAllocation
+            ? (float)($row['card_payment_amount'] ?? 0)
+            : ($isPaidOrder && $row['payment_method'] === 'card' ? (float)$row['grand_total'] : 0);
+        $bankTransferAllocation = $hasPaymentAllocation
+            ? (float)($row['bank_transfer_payment_amount'] ?? 0)
+            : ($isPaidOrder && $row['payment_method'] === 'upi' ? (float)$row['grand_total'] : 0);
+        $qrAllocation = $hasPaymentAllocation
+            ? (float)($row['qr_payment_amount'] ?? 0)
+            : ($isPaidOrder && $row['payment_method'] === 'qr' ? (float)$row['grand_total'] : 0);
         fputcsv($output, [
             $row['invoice_no'],
             $row['created_at'],
@@ -80,6 +98,10 @@ if ($export === 'csv') {
             $row['cashier_name'],
             $row['customer_name'] ?? 'Walk-in',
             strtoupper(getPaymentMethodLabel($row['payment_method'])),
+            number_format($cashAllocation, 2, '.', ''),
+            number_format($cardAllocation, 2, '.', ''),
+            number_format($bankTransferAllocation, 2, '.', ''),
+            number_format($qrAllocation, 2, '.', ''),
             $row['subtotal'],
             $row['discount_amount'],
             $row['refund_amount'],
@@ -122,13 +144,53 @@ $openingFloatSummary = db()->fetchOne(
 );
 $netProfit = ($kpi['net_amount'] ?? 0) - ($expenseSummary['total'] ?? 0);
 
-// Payment breakdown
+// Payment breakdown follows accounting allocations without changing the invoice payment method.
+$allocationRows = [];
+$allocationParams = [];
+$paymentMethods = [
+    'cash' => ['cash_payment_amount', 'cash'],
+    'card' => ['card_payment_amount', 'card'],
+    'upi' => ['bank_transfer_payment_amount', 'upi'],
+    'qr' => ['qr_payment_amount', 'qr']
+];
+foreach ($paymentMethods as $method => [$amountColumn, $legacyMethod]) {
+    $startParam = ':' . $method . '_start';
+    $endParam = ':' . $method . '_end';
+    $allocationRows[] = "
+        SELECT '$method' AS payment_method,
+               CASE
+                   WHEN cash_payment_amount IS NOT NULL OR card_payment_amount IS NOT NULL OR bank_transfer_payment_amount IS NOT NULL OR qr_payment_amount IS NOT NULL
+                       THEN COALESCE($amountColumn, 0) * GREATEST(grand_total - COALESCE(refund_amount, 0), 0) / NULLIF(grand_total, 0)
+                   WHEN payment_method = '$legacyMethod' THEN GREATEST(grand_total - COALESCE(refund_amount, 0), 0)
+                   ELSE 0
+               END AS amount
+        FROM orders
+        WHERE created_at >= $startParam AND created_at < $endParam
+          AND payment_status IN ('paid', 'partially_refunded')
+          AND order_status != 'cancelled'";
+    $allocationParams[$startParam] = $startDateTimeSql;
+    $allocationParams[$endParam] = $endDateTimeSql;
+}
+$allocationRows[] = "
+    SELECT 'split' AS payment_method,
+           GREATEST(grand_total - COALESCE(refund_amount, 0), 0) AS amount
+    FROM orders
+    WHERE created_at >= :split_start AND created_at < :split_end
+      AND payment_status IN ('paid', 'partially_refunded')
+      AND order_status != 'cancelled'
+      AND payment_method = 'split'
+      AND cash_payment_amount IS NULL
+      AND card_payment_amount IS NULL
+      AND bank_transfer_payment_amount IS NULL
+      AND qr_payment_amount IS NULL";
+$allocationParams[':split_start'] = $startDateTimeSql;
+$allocationParams[':split_end'] = $endDateTimeSql;
 $paymentBreakdown = db()->fetchAll(
-    "SELECT payment_method, COUNT(id) as count, SUM(grand_total - refund_amount) as total
-     FROM orders 
-     WHERE created_at >= :s AND created_at < :e AND payment_status IN ('paid','partially_refunded') AND order_status != 'cancelled'
+    "SELECT payment_method, COUNT(*) AS count, SUM(amount) AS total
+     FROM (" . implode(' UNION ALL ', $allocationRows) . ") payment_allocations
+     WHERE amount > 0
      GROUP BY payment_method",
-    [':s' => $startDateTimeSql, ':e' => $endDateTimeSql]
+    $allocationParams
 );
 
 // Top Selling Items in Range
@@ -287,14 +349,17 @@ require_once __DIR__ . '/includes/sidebar.php';
             <div class="space-y-6">
                 <!-- Payment breakdown -->
                 <div class="card-cafe p-6">
-                    <h3 class="font-extrabold text-stone-900 text-base mb-4">Payment Methods Share</h3>
+                    <h3 class="font-extrabold text-stone-900 text-base mb-4">Payment Allocation by Method</h3>
                     <div class="space-y-2.5">
                         <?php foreach ($paymentBreakdown as $pb): ?>
                         <div class="flex items-center justify-between p-3 bg-stone-50 rounded-xl">
-                            <span class="font-bold text-xs uppercase text-stone-800"><?= e(getPaymentMethodLabel($pb['payment_method'])) ?> (<?= (int)$pb['count'] ?> orders)</span>
+                            <span class="font-bold text-xs uppercase text-stone-800"><?= e($pb['payment_method'] === 'split' ? 'Unallocated Split' : getPaymentMethodLabel($pb['payment_method'])) ?> (<?= (int)$pb['count'] ?> orders)</span>
                             <span class="font-black text-amber-900 text-sm"><?= $currency ?><?= number_format($pb['total'], 2) ?></span>
                         </div>
                         <?php endforeach; ?>
+                        <?php if (!$paymentBreakdown): ?>
+                        <p class="text-xs text-stone-500">No paid orders in this date range.</p>
+                        <?php endif; ?>
                     </div>
                 </div>
 
