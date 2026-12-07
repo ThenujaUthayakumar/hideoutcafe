@@ -399,8 +399,14 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             <div class="space-y-2 bg-stone-50 p-4 rounded-2xl border border-stone-100">
                 <div class="flex justify-between text-stone-600">
                     <span>Subtotal:</span>
-                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format(max(0, (float)$order['grand_total'] - (float)($order['tax_amount'] ?? 0) - (float)($order['service_charge'] ?? 0)), 2) ?></span>
+                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format((float)($order['subtotal'] ?? 0), 2) ?></span>
                 </div>
+                <?php if ((float)($order['discount_amount'] ?? 0) > 0): ?>
+                <div class="flex justify-between text-stone-600">
+                    <span>Discount:</span>
+                    <span class="font-bold text-emerald-700">-<?= $currency ?> <?= number_format((float)$order['discount_amount'], 2) ?></span>
+                </div>
+                <?php endif; ?>
                 <?php
                 $viewPromotionBreakdown = !empty($order['promotion_breakdown']) ? json_decode((string)$order['promotion_breakdown'], true) : [];
                 if (!is_array($viewPromotionBreakdown)) $viewPromotionBreakdown = [];
