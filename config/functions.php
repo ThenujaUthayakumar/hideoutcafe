@@ -825,6 +825,9 @@ function getOrderBillPresentation(array $order, array $items, ?array $promotion)
     }
 
     $displaySubtotal = array_sum(array_column($presentationItems, 'subtotal')) + (float)($combo['total'] ?? 0);
+    if (!empty($order['promotion_breakdown'])) {
+        $displaySubtotal = max(0.0, (float)($order['subtotal'] ?? 0) - $orderPromotionDiscount);
+    }
     $normalDiscount = max(0.0, (float)($order['normal_discount'] ?? 0));
     if ($normalDiscount <= 0) {
         $normalDiscount = max(0.0, (float)($order['discount_amount'] ?? 0) - $orderPromotionDiscount);
