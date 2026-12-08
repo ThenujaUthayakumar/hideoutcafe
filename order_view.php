@@ -399,7 +399,7 @@ $billPresentation = getOrderBillPresentation($order, $items, $billPromotion);
             <div class="space-y-2 bg-stone-50 p-4 rounded-2xl border border-stone-100">
                 <div class="flex justify-between text-stone-600">
                     <span>Subtotal:</span>
-                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format((float)($order['subtotal'] ?? 0), 2) ?></span>
+                    <span class="font-bold text-stone-900"><?= $currency ?> <?= number_format((float)$billPresentation['subtotal'], 2) ?></span>
                 </div>
                 <?php if ((float)$billPresentation['normal_discount'] > 0): ?>
                 <div class="flex justify-between text-stone-600">

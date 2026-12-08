@@ -225,7 +225,7 @@ foreach ($receiptPromotions as $receiptPromotion) {
     <div class="text-sm space-y-1">
         <div class="flex justify-between font-normal">
             <span>Subtotal:</span>
-            <span> <?= number_format((float)($order['subtotal'] ?? 0), 2) ?></span>
+            <span> <?= number_format((float)$billPresentation['subtotal'], 2) ?></span>
         </div>
         <?php if ($discountAmount > 0): ?>
         <div class="flex justify-between font-normal">
