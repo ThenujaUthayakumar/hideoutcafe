@@ -70,6 +70,8 @@ require_once __DIR__ . '/includes/sidebar.php';
                             <th class="p-3.5 text-right">Opening Float</th>
                             <th class="p-3.5 text-right">Cash Sales</th>
                             <th class="p-3.5 text-right">Card Sales</th>
+                            <th class="p-3.5 text-right">Bank Transfer</th>
+                            <th class="p-3.5 text-right">QR Payment</th>
                             <th class="p-3.5 text-right">Expenses</th>
                             <th class="p-3.5 text-right">Closing Cash</th>
                             <th class="p-3.5 text-right">Discrepancy</th>
@@ -78,15 +80,12 @@ require_once __DIR__ . '/includes/sidebar.php';
                     </thead>
                     <tbody class="divide-y divide-stone-100">
                         <?php if (empty($shifts)): ?>
-                            <tr><td colspan="11" class="p-8 text-center text-stone-400">No shift records found.</td></tr>
+                            <tr><td colspan="13" class="p-8 text-center text-stone-400">No shift records found.</td></tr>
                         <?php else: ?>
                             <?php foreach ($shifts as $s): ?>
                             <?php 
                             $expenseAmount = getCashRegisterExpenseTotal($s);
                             $shiftSales = getCashRegisterSalesSummary($s);
-                            $expectedCash = (float)$s['opening_cash']
-                                + (float)($shiftSales['total_sales'] ?? 0)
-                                - (float)($shiftSales['total_discount'] ?? 0);
                             $diff = (float)($s['difference_amount'] ?? 0);
                             $diffClass = $diff < 0 ? 'text-rose-600 font-black' : ($diff > 0 ? 'text-emerald-700 font-black' : 'text-stone-500');
                             ?>
@@ -96,8 +95,10 @@ require_once __DIR__ . '/includes/sidebar.php';
                                 <td class="p-3.5 text-stone-600"><?= date('M d, h:i A', strtotime($s['opening_time'])) ?></td>
                                 <td class="p-3.5 text-stone-600"><?= !empty($s['closing_time']) ? date('M d, h:i A', strtotime($s['closing_time'])) : '-' ?></td>
                                 <td class="p-3.5 text-right font-semibold text-stone-800"><?= $currency ?><?= number_format($s['opening_cash'], 2) ?></td>
-                                <td class="p-3.5 text-right font-bold text-emerald-700"><?= $currency ?><?= number_format($s['total_cash_sales'], 2) ?></td>
-                                <td class="p-3.5 text-right font-bold text-sky-700"><?= $currency ?><?= number_format($s['total_card_sales'], 2) ?></td>
+                                <td class="p-3.5 text-right font-bold text-emerald-700"><?= $currency ?><?= number_format((float)($shiftSales['cash_sales'] ?? 0), 2) ?></td>
+                                <td class="p-3.5 text-right font-bold text-sky-700"><?= $currency ?><?= number_format((float)($shiftSales['card_sales'] ?? 0), 2) ?></td>
+                                <td class="p-3.5 text-right font-bold text-indigo-700"><?= $currency ?><?= number_format((float)($shiftSales['bank_transfer_sales'] ?? 0), 2) ?></td>
+                                <td class="p-3.5 text-right font-bold text-violet-700"><?= $currency ?><?= number_format((float)($shiftSales['qr_sales'] ?? 0), 2) ?></td>
                                 <td class="p-3.5 text-right font-bold text-rose-600">-<?= $currency ?><?= number_format($expenseAmount, 2) ?></td>
                                 <td class="p-3.5 text-right font-black text-stone-900"><?= $s['closing_cash'] !== null ? $currency . number_format($s['closing_cash'], 2) : '-' ?></td>
                                 <td class="p-3.5 text-right <?= $diffClass ?>"><?= $s['difference_amount'] !== null ? ($diff >= 0 ? '+' : '') . $currency . number_format($diff, 2) : '-' ?></td>

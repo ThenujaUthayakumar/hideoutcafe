@@ -9,6 +9,7 @@ $title = 'Products Catalog';
 $settings = getSettings();
 $currency = $settings['currency_symbol'] ?? 'Rs.';
 ensureProductDiscountSchema();
+ensureProductWebsiteStatusSchema();
 ensureOrderDiscountSchema();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -29,18 +30,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $trackStock = isset($_POST['track_stock']) ? 1 : 0;
         $stock = (int)($_POST['stock_quantity'] ?? 0);
         $alert = (int)($_POST['alert_quantity'] ?? 10);
-        $status = sanitize($_POST['status'] ?? 'active');
+        $status = ($_POST['status'] ?? 'active') === 'inactive' ? 'inactive' : 'active';
+        $websiteStatus = ($_POST['website_status'] ?? 'active') === 'inactive' ? 'inactive' : 'active';
 
         if ($id) {
             db()->query(
-                "UPDATE products SET category_id = :cat, name = :name, code = :code, description = :desc, price = :price, cost_price = :cost, discount_type = :discount_type, discount_value = :discount_value, discount_start = :discount_start, discount_end = :discount_end, track_stock = :ts, stock_quantity = :sq, alert_quantity = :aq, status = :st WHERE id = :id",
-                [':cat' => $catId, ':name' => $name, ':code' => $code, ':desc' => $desc, ':price' => $price, ':cost' => $cost, ':discount_type' => $discountType, ':discount_value' => $discountValue, ':discount_start' => $discountStart, ':discount_end' => $discountEnd, ':ts' => $trackStock, ':sq' => $stock, ':aq' => $alert, ':st' => $status, ':id' => $id]
+                "UPDATE products SET category_id = :cat, name = :name, code = :code, description = :desc, price = :price, cost_price = :cost, discount_type = :discount_type, discount_value = :discount_value, discount_start = :discount_start, discount_end = :discount_end, track_stock = :ts, stock_quantity = :sq, alert_quantity = :aq, status = :st, website_status = :website_status WHERE id = :id",
+                [':cat' => $catId, ':name' => $name, ':code' => $code, ':desc' => $desc, ':price' => $price, ':cost' => $cost, ':discount_type' => $discountType, ':discount_value' => $discountValue, ':discount_start' => $discountStart, ':discount_end' => $discountEnd, ':ts' => $trackStock, ':sq' => $stock, ':aq' => $alert, ':st' => $status, ':website_status' => $websiteStatus, ':id' => $id]
             );
             setFlash('success', "Product '$name' updated.");
         } else {
             db()->query(
-                "INSERT INTO products (category_id, name, code, description, price, cost_price, discount_type, discount_value, discount_start, discount_end, track_stock, stock_quantity, alert_quantity, status) VALUES (:cat, :name, :code, :desc, :price, :cost, :discount_type, :discount_value, :discount_start, :discount_end, :ts, :sq, :aq, :st)",
-                [':cat' => $catId, ':name' => $name, ':code' => $code, ':desc' => $desc, ':price' => $price, ':cost' => $cost, ':discount_type' => $discountType, ':discount_value' => $discountValue, ':discount_start' => $discountStart, ':discount_end' => $discountEnd, ':ts' => $trackStock, ':sq' => $stock, ':aq' => $alert, ':st' => $status]
+                "INSERT INTO products (category_id, name, code, description, price, cost_price, discount_type, discount_value, discount_start, discount_end, track_stock, stock_quantity, alert_quantity, status, website_status) VALUES (:cat, :name, :code, :desc, :price, :cost, :discount_type, :discount_value, :discount_start, :discount_end, :ts, :sq, :aq, :st, :website_status)",
+                [':cat' => $catId, ':name' => $name, ':code' => $code, ':desc' => $desc, ':price' => $price, ':cost' => $cost, ':discount_type' => $discountType, ':discount_value' => $discountValue, ':discount_start' => $discountStart, ':discount_end' => $discountEnd, ':ts' => $trackStock, ':sq' => $stock, ':aq' => $alert, ':st' => $status, ':website_status' => $websiteStatus]
             );
             $id = (int)db()->lastInsertId();
             setFlash('success', "New product '$name' added.");
@@ -72,8 +74,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'delete_product') {
         $id = (int)$_POST['product_id'];
+        ensureProductImagesSchema();
+        $productImage = db()->fetchOne(
+            "SELECT image_path FROM product_images WHERE product_id = :id",
+            [':id' => $id]
+        );
         db()->query("DELETE FROM products WHERE id = :id", [':id' => $id]);
-        setFlash('success', 'Product deleted.');
+        $imageName = basename((string)($productImage['image_path'] ?? ''));
+        if (
+            preg_match('/\A[a-f0-9]{32}\.(jpg|png|webp)\z/', $imageName)
+            && is_file(UPLOAD_DIR . DIRECTORY_SEPARATOR . $imageName)
+            && !unlink(UPLOAD_DIR . DIRECTORY_SEPARATOR . $imageName)
+        ) {
+            setFlash('error', 'Product deleted, but its image file could not be removed.');
+        } else {
+            setFlash('success', 'Product deleted.');
+        }
         header("Location: " . BASE_URL . "/products.php");
         exit;
     }
@@ -99,7 +115,7 @@ if (!empty($search)) {
     $params[':product_name'] = "%$search%";
     $params[':product_code'] = "%$search%";
 }
-$sql .= " ORDER BY c.sort_order ASC, p.name ASC";
+$sql .= " ORDER BY c.sort_order ASC, p.id ASC";
 $countRow = db()->fetchOne("SELECT COUNT(*) AS total FROM ($sql) filtered_products", $params);
 $totalProducts = (int)($countRow['total'] ?? 0);
 $totalPages = max(1, (int)ceil($totalProducts / $perPage));
@@ -171,13 +187,14 @@ require_once __DIR__ . '/includes/sidebar.php';
                             <th class="p-3.5">History</th>
                             <th class="p-3.5">Sizes / Variants</th>
                             <th class="p-3.5 text-center">Stock Level</th>
-                            <th class="p-3.5 text-center">Status</th>
+                            <th class="p-3.5 text-center">POS Status</th>
+                            <th class="p-3.5 text-center">Website Status</th>
                             <th class="p-3.5 text-center">Actions</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-stone-800">
                         <?php if (empty($products)): ?>
-                            <tr><td colspan="10" class="p-8 text-center text-stone-500">No products found.</td></tr>
+                            <tr><td colspan="11" class="p-8 text-center text-stone-500">No products found.</td></tr>
                         <?php else: ?>
                             <?php foreach ($products as $p): ?>
                             <tr class="hover:bg-stone-950/80 transition">
@@ -222,6 +239,11 @@ require_once __DIR__ . '/includes/sidebar.php';
                                 <td class="p-3.5 text-center">
                                     <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase <?= $p['status'] === 'active' ? 'bg-emerald-950 text-emerald-300 border border-emerald-800' : 'bg-stone-800 text-stone-400' ?>">
                                         <?= e($p['status']) ?>
+                                    </span>
+                                </td>
+                                <td class="p-3.5 text-center">
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase <?= $p['website_status'] === 'active' ? 'bg-sky-950 text-sky-300 border border-sky-800' : 'bg-stone-800 text-stone-400' ?>">
+                                        <?= e($p['website_status']) ?>
                                     </span>
                                 </td>
                                 <td class="p-3.5 text-center">
@@ -315,6 +337,24 @@ require_once __DIR__ . '/includes/sidebar.php';
                 <textarea name="description" id="prod_form_desc" rows="2" class="w-full px-3.5 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white"></textarea>
             </div>
 
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-stone-300 mb-1">POS Status</label>
+                    <select name="status" id="prod_form_status" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-stone-300 mb-1">Website Status</label>
+                    <select name="website_status" id="prod_form_website_status" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                    </select>
+                </div>
+            </div>
+            <p class="-mt-2 text-[10px] text-stone-500">Website Status controls website visibility independently of POS Status.</p>
+
             <div class="p-3 bg-emerald-950/30 rounded-2xl border border-emerald-900/60 space-y-2">
                 <span class="block text-xs font-bold text-emerald-300">Product Discount (Optional)</span>
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -383,11 +423,13 @@ function openProductModal() {
   document.getElementById('product-modal-title').textContent = 'Add New Menu Item';
   document.getElementById('prod_form_id').value = '';
   document.getElementById('prod_form_name').value = '';
-    codeInput.value = 'COF-' + Math.floor(Math.random() * 9000 + 1000);
+    codeInput.value = 'HOC-' + Math.floor(Math.random() * 9000 + 1000);
     codeValueInput.value = codeInput.value;
   document.getElementById('prod_form_price').value = '';
   document.getElementById('prod_form_cost').value = '0.00';
   document.getElementById('prod_form_desc').value = '';
+  document.getElementById('prod_form_status').value = 'active';
+  document.getElementById('prod_form_website_status').value = 'active';
     document.getElementById('prod_form_discount_type').value = 'percentage';
     document.getElementById('prod_form_discount_value').value = '0';
     document.getElementById('prod_form_discount_start').value = '';
@@ -411,6 +453,8 @@ function editProduct(p, variants) {
   document.getElementById('prod_form_price').value = p.price;
   document.getElementById('prod_form_cost').value = p.cost_price;
   document.getElementById('prod_form_desc').value = p.description || '';
+  document.getElementById('prod_form_status').value = p.status || 'active';
+  document.getElementById('prod_form_website_status').value = p.website_status || 'active';
     document.getElementById('prod_form_discount_type').value = p.discount_type || 'percentage';
     document.getElementById('prod_form_discount_value').value = p.discount_value || '0';
     document.getElementById('prod_form_discount_start').value = (p.discount_start || '').replace(' ', 'T').slice(0, 16);

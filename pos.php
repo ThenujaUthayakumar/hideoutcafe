@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 /**
  * The Hide Out Cafe - Interactive POS Terminal (Black & Red Theme)
  */
@@ -11,6 +11,7 @@ $currency = $settings['currency_symbol'] ?? 'Rs.';
 $user = currentUser();
 ensureProductDiscountSchema();
 ensureCustomerDobSchema();
+ensureModifierCategorySchema();
 ensurePromotionsSchema();
 $activePromotions = getActivePromotions();
 ensurePromotionsSchema();
@@ -43,9 +44,14 @@ foreach ($products as &$p) {
 }
 
 // Fetch Modifiers, Tables, Customers
-$modifiers = db()->fetchAll("SELECT * FROM modifiers WHERE status = 'active' ORDER BY category ASC, name ASC");
+$modifiers = db()->fetchAll(
+    "SELECT id, product_category_id, name, category, price
+     FROM modifiers
+     WHERE status = 'active' AND product_category_id IS NOT NULL
+     ORDER BY category ASC, name ASC"
+);
 $tables = db()->fetchAll("SELECT * FROM tables ORDER BY table_number ASC");
-$customers = db()->fetchAll("SELECT c.id, c.name, c.phone, c.loyalty_points, NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.payment_status = 'paid') AS is_first_order FROM customers c ORDER BY c.id ASC LIMIT 50");
+$customers = db()->fetchAll("SELECT c.id, c.name, c.phone, c.dob, c.loyalty_points, NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.payment_status IN ('paid', 'unpaid') AND o.order_status <> 'cancelled') AS is_first_order FROM customers c ORDER BY c.id ASC LIMIT 50");
 
 $preselectedTableId = !empty($_GET['table_id']) ? (int)$_GET['table_id'] : null;
 $preselectedTableName = 'No Table';
@@ -61,9 +67,8 @@ if ($preselectedTableId) {
 require_once __DIR__ . '/includes/header.php';
 ?>
 <script>
-  window.POS_MODIFIERS = <?= json_encode($modifiers) ?>;
-    window.POS_PROMOTIONS = [];
-    window.POS_ORDER_PROMOTIONS = <?= json_encode($activePromotions) ?>;
+  window.POS_MODIFIERS = <?= json_encode($modifiers, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+  window.POS_ORDER_PROMOTIONS = <?= json_encode($activePromotions, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
   window.POS_SETTINGS = {
         currencySymbol: <?= json_encode($currency) ?>,
         taxRate: <?= json_encode((float)($settings['tax_rate'] ?? 0)) ?>,
@@ -79,7 +84,7 @@ require_once __DIR__ . '/includes/header.php';
                     <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-stone-500 pointer-events-none">
                         <i class="fa-solid fa-magnifying-glass"></i>
                     </span>
-                    <input type="text" id="pos-search-input" oninput="PosApp.onSearch(this.value)" placeholder="Search coffee, bakery, or SKU... (Press F1)" class="w-full pl-10 pr-10 py-2.5 bg-stone-900 border border-stone-800 rounded-xl text-sm font-medium text-white focus:bg-black focus:ring-2 focus:ring-red-600 focus:border-red-600 focus:outline-none transition placeholder-stone-500">
+                    <input type="text" id="pos-search-input" oninput="PosApp.onSearch(this.value)" placeholder="Search... (Press F1)" class="w-full pl-10 pr-10 py-2.5 bg-stone-900 border border-stone-800 rounded-xl text-sm font-medium text-white focus:bg-black focus:ring-2 focus:ring-red-600 focus:border-red-600 focus:outline-none transition placeholder-stone-500">
                     <span class="absolute inset-y-0 right-0 pr-3 flex items-center text-[10px] font-bold text-stone-500 pointer-events-none">F1</span>
                 </div>
                 <button onclick="PosApp.openHeldOrdersModal()" class="px-3.5 py-2.5 bg-stone-900 hover:bg-stone-800 text-stone-300 font-bold rounded-xl text-xs flex items-center gap-2 border border-stone-800 transition">
@@ -91,18 +96,88 @@ require_once __DIR__ . '/includes/header.php';
                 <button onclick="PosApp.setCategory('all')" data-category="all" class="cat-pill active flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap bg-stone-900 text-stone-300 border border-stone-800 hover:bg-stone-800 transition">
                     <i class="fa-solid fa-border-all"></i><span>All Menu</span>
                 </button>
+                <button onclick="PosApp.setCategory('promotions')" data-category="promotions" class="cat-pill flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap bg-red-950/60 text-red-200 border border-red-900 hover:bg-red-900 transition">
+                    <i class="fa-solid fa-tags"></i><span>Promotions</span>
+                </button>
                 <?php foreach ($categories as $cat): ?>
                 <button onclick="PosApp.setCategory(<?= $cat['id'] ?>)" data-category="<?= $cat['id'] ?>" class="cat-pill flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap bg-stone-900 text-stone-300 border border-stone-800 hover:bg-stone-800 transition">
                     <i class="fa-solid <?= e($cat['icon']) ?>"></i><span><?= e($cat['name']) ?></span>
                 </button>
                 <?php endforeach; ?>
             </div>
+            <div id="pos-promotion-hint" class="hidden rounded-xl border border-red-900/70 bg-red-950/30 px-3 py-2 text-[11px] leading-relaxed text-red-100"></div>
+            <button type="button" id="pos-promotion-back-button" onclick="PosApp.setCategory('promotions')" class="hidden text-left text-[11px] font-bold text-emerald-300 hover:text-emerald-200">
+                <i class="fa-solid fa-arrow-left mr-1"></i>Choose another offer
+            </button>
         </div>
         <div class="flex-1 overflow-y-auto p-4 sm:p-5">
+            <div id="pos-promotions-grid" class="hidden grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                <?php
+                $posPromotions = array_values(array_filter($activePromotions, static function ($promotion) {
+                    $isProductOffer = in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)
+                        && !empty($promotion['analysis_product_ids']);
+                    $isStandaloneOffer = !in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true);
+                    return $isProductOffer || $isStandaloneOffer;
+                }));
+                ?>
+                <?php foreach ($posPromotions as $promotion): ?>
+                    <div data-promotion-card="<?= (int)$promotion['id'] ?>" class="rounded-2xl border border-red-900/70 bg-gradient-to-br from-red-950/70 to-stone-900 p-4 text-left shadow-md transition">
+                    <button type="button" onclick="PosApp.setPromotion(<?= (int)$promotion['id'] ?>)" aria-pressed="false" class="w-full text-left">
+                        <span class="flex items-start justify-between gap-3">
+                            <span class="text-sm font-extrabold text-white"><?= e($promotion['name']) ?></span>
+                            <i class="fa-solid fa-arrow-right mt-0.5 text-xs text-red-300"></i>
+                        </span>
+                        <span class="mt-2 block text-xs font-bold text-emerald-300"><?= e(getPromotionOfferSummary($promotion, $currency)) ?></span>
+                        <span class="mt-2 block text-[11px] leading-relaxed text-stone-400"><?php if (in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y'], true)): ?>Tap to select. Add the buy items; POS adds the free reward when you qualify.<?php elseif ($promotion['promotion_type'] === 'combo'): ?>Tap to select. Add the required items and POS applies the bundle price.<?php else: ?>Tap to add or remove this offer. Its discount is calculated separately when the order qualifies.<?php endif; ?></span>
+                        <span class="promotion-card-state mt-3 inline-flex rounded-lg border border-stone-600 px-2 py-1 text-[10px] font-bold text-stone-300">Add offer</span>
+                    </button>
+                    <?php if (in_array($promotion['promotion_type'], ['bogo', 'buy_x_get_y', 'combo'], true)): ?>
+                    <?php $buyOptionIds = array_map('intval', explode(',', (string)($promotion['analysis_product_ids'] ?? ''))); ?>
+                    <?php $secondOptionIds = array_map('intval', explode(',', (string)($promotion['second_product_ids'] ?? ''))); ?>
+                    <div class="mt-3 grid gap-2" onclick="event.stopPropagation()">
+                        <label class="text-[10px] font-bold text-stone-300">Promotion sets
+                            <input type="number" min="1" max="99" value="1" id="promotion-sets-<?= (int)$promotion['id'] ?>" onchange="PosApp.updatePromotionModifierLimits(<?= (int)$promotion['id'] ?>)" class="mt-1 w-full rounded-lg border border-stone-700 bg-stone-800 px-2 py-2 text-xs text-white">
+                        </label>
+                        <label class="text-[10px] font-bold text-stone-300">Choose <?= $promotion['promotion_type'] === 'combo' ? 'Group 1 product' : 'eligible product' ?>
+                            <select id="promotion-product-<?= (int)$promotion['id'] ?>" onchange="PosApp.renderPromotionModifiers(<?= (int)$promotion['id'] ?>, 1)" class="mt-1 w-full rounded-lg border border-stone-700 bg-stone-800 px-2 py-2 text-xs text-white">
+                                <?php foreach ($products as $productOption): if (!in_array((int)$productOption['id'], $buyOptionIds, true)) continue; ?>
+                                <option value="<?= (int)$productOption['id'] ?>"><?= e($productOption['name']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <div id="promotion-modifiers-<?= (int)$promotion['id'] ?>-1" class="hidden rounded-lg border border-stone-700 bg-stone-900 p-2"></div>
+                        <?php if ($promotion['promotion_type'] === 'combo'): ?>
+                        <label class="text-[10px] font-bold text-stone-300">Choose Group 2 product
+                            <select id="promotion-second-product-<?= (int)$promotion['id'] ?>" onchange="PosApp.renderPromotionModifiers(<?= (int)$promotion['id'] ?>, 2)" class="mt-1 w-full rounded-lg border border-stone-700 bg-stone-800 px-2 py-2 text-xs text-white">
+                                <?php foreach ($products as $productOption): if (!in_array((int)$productOption['id'], $secondOptionIds, true)) continue; ?>
+                                <option value="<?= (int)$productOption['id'] ?>"><?= e($productOption['name']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <div id="promotion-modifiers-<?= (int)$promotion['id'] ?>-2" class="hidden rounded-lg border border-stone-700 bg-stone-900 p-2"></div>
+                        <?php endif; ?>
+                        <button type="button" onclick="PosApp.applyPromotionOffer(<?= (int)$promotion['id'] ?>)" class="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-600">Add selected offer sets</button>
+                    </div>
+                    <?php endif; ?>
+                    </div>
+                <?php endforeach; ?>
+                <?php if (!$posPromotions): ?>
+                    <div class="rounded-2xl border border-stone-800 bg-stone-900 p-5 text-sm text-stone-300 sm:col-span-2 xl:col-span-3">
+                        <i class="fa-solid fa-circle-info mr-2 text-amber-400"></i>No active promotions are available right now.
+                    </div>
+                <?php endif; ?>
+            </div>
             <div id="pos-products-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3.5 sm:gap-4">
                 <?php foreach ($products as $prod): ?>
+                    <?php
+                    $displayPrice = (float)$prod['price'];
+                    $showStartingPrice = $displayPrice <= 0 && !empty($prod['variants']);
+                    if ($showStartingPrice) {
+                        $displayPrice = (float)$prod['variants'][0]['extra_price'];
+                    }
+                    ?>
                     <script type="application/json" id="product-raw-<?= $prod['id'] ?>"><?= json_encode($prod) ?></script>
-                    <div onclick="PosApp.selectProduct(<?= $prod['id'] ?>)" data-category="<?= $prod['category_id'] ?>" data-name="<?= e($prod['name']) ?>" data-code="<?= e($prod['code']) ?>" class="pos-product-card bg-stone-900 border border-stone-800 rounded-2xl p-3 flex flex-col justify-between cursor-pointer hover:border-red-600 shadow-md group">
+                    <div onclick="PosApp.selectProduct(<?= $prod['id'] ?>)" data-product-id="<?= (int)$prod['id'] ?>" data-category="<?= $prod['category_id'] ?>" data-name="<?= e($prod['name']) ?>" data-code="<?= e($prod['code']) ?>" class="pos-product-card bg-stone-900 border border-stone-800 rounded-2xl p-3 flex flex-col justify-between cursor-pointer hover:border-red-600 shadow-md group">
                         <div>
                             <div class="flex items-center justify-between mb-2">
                                 <span class="text-[10px] font-bold uppercase tracking-wider text-red-400 bg-red-950/70 border border-red-900 px-2 py-0.5 rounded-md truncate max-w-[80%]"><?= e($prod['category_name']) ?></span>
@@ -117,7 +192,7 @@ require_once __DIR__ . '/includes/header.php';
                         </div>
                         <div class="mt-3 pt-2.5 border-t border-stone-800 flex items-center justify-between">
                             <div>
-                                <span class="text-sm sm:text-base font-black text-red-400"><?= $currency ?> <?= number_format($prod['price'], 2) ?></span>
+                                <span class="text-sm sm:text-base font-black text-red-400"><?= $showStartingPrice ? 'From ' : '' ?><?= $currency ?> <?= number_format($displayPrice, 2) ?></span>
                                 <?php if (getActiveProductDiscount($prod) > 0): ?><span class="block text-[10px] font-bold text-emerald-400">Discount active</span><?php endif; ?>
                                 <?php if (!empty($prod['variants'])): ?>
                                     <span class="block text-[10px] text-stone-500 font-semibold">+ Sizes</span>
@@ -167,12 +242,17 @@ require_once __DIR__ . '/includes/header.php';
                 </button>
             </div>
         </div>
-        <div id="pos-cart-items" class="flex-1 overflow-y-auto divide-y divide-stone-900 p-2"></div>
+        <div id="pos-cart-items" class="flex-1 overflow-y-auto space-y-2 p-2"></div>
         <div class="p-4 bg-stone-900/80 border-t border-stone-800 space-y-3">
-            <div class="flex items-center justify-between text-xs">
-                <button onclick="openModal('discount-modal')" class="text-stone-300 hover:text-red-400 font-bold flex items-center gap-1.5">
-                    <i class="fa-solid fa-tag text-red-500"></i> Add Discount
-                </button>
+            <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 text-xs">
+                <div class="flex items-center gap-3">
+                    <button onclick="openModal('discount-modal')" class="text-stone-300 hover:text-red-400 font-bold flex items-center gap-1.5 whitespace-nowrap">
+                        <i class="fa-solid fa-tag text-red-500"></i> Add Discount
+                    </button>
+                    <button type="button" onclick="PosApp.openOrderNotesModal()" class="text-stone-300 hover:text-red-400 font-bold flex items-center gap-1.5 whitespace-nowrap">
+                        <i class="fa-regular fa-note-sticky text-red-500"></i> Kitchen Notes
+                    </button>
+                </div>
                 <div class="flex items-center gap-3">
                     <button onclick="PosApp.confirmClearCart()" class="text-rose-400 hover:text-rose-300 font-bold flex items-center gap-1" title="Clear Cart (F9)">
                         <i class="fa-solid fa-trash-can"></i> Clear (F9)
@@ -182,21 +262,14 @@ require_once __DIR__ . '/includes/header.php';
                     </button>
                 </div>
             </div>
+            <input type="hidden" id="pos-order-notes" value="">
             <div class="bg-stone-950 p-3.5 rounded-2xl border border-stone-800 space-y-1.5 text-xs shadow-inner">
                 <div class="flex justify-between text-stone-400 font-medium">
                     <span>Subtotal:</span>
                     <span id="pos-subtotal" class="font-bold text-white"><?= $currency ?> 0.00</span>
                 </div>
                 <div class="flex justify-between text-stone-400 font-medium">
-                    <span>Promotion Discount:</span>
-                    <span id="pos-promotion-discount" class="font-bold text-emerald-400">-<?= $currency ?> 0.00</span>
-                </div>
-                <div class="flex justify-between text-stone-400 font-medium">
-                    <span>Normal Discount:</span>
-                    <span id="pos-normal-discount" class="font-bold text-rose-400">-<?= $currency ?> 0.00</span>
-                </div>
-                <div class="flex justify-between text-stone-500 font-medium">
-                    <span>Total Discount:</span>
+                    <span>Discount:</span>
                     <span id="pos-total-discount" class="font-bold text-rose-400">-<?= $currency ?> 0.00</span>
                 </div>
                 <div class="border-t border-stone-800 pt-2 flex justify-between items-center text-base font-black text-white">
@@ -229,13 +302,9 @@ require_once __DIR__ . '/includes/header.php';
                 <h4 class="text-xs font-extrabold uppercase text-stone-400 tracking-wider mb-2">Select Size / Variant</h4>
                 <div id="modal-variants-list" class="grid grid-cols-2 gap-2"></div>
             </div>
-            <div>
-                <h4 class="text-xs font-extrabold uppercase text-stone-400 tracking-wider mb-2">Milks, Syrups & Add-ons</h4>
+            <div id="modal-modifiers-section" class="hidden">
+                <h4 class="text-xs font-extrabold uppercase text-stone-400 tracking-wider mb-2">Optional Add-ons</h4>
                 <div id="modal-modifiers-list" class="grid grid-cols-2 gap-2"></div>
-            </div>
-            <div>
-                <label class="block text-xs font-extrabold uppercase text-stone-400 tracking-wider mb-1.5">Special Instructions (Barista Notes)</label>
-                <input type="text" id="modal-item-notes" placeholder="e.g. Extra hot, splash of oat milk, no lid..." class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white focus:bg-black focus:ring-2 focus:ring-red-600">
             </div>
         </div>
         <div class="pt-3 border-t border-stone-800 flex gap-2">
@@ -294,13 +363,16 @@ require_once __DIR__ . '/includes/header.php';
                 <button onclick="switchCustomerTab('new')" id="cust-tab-new-btn" class="flex-1 py-2 text-xs font-bold rounded-lg text-stone-400 hover:text-white">+ New Customer</button>
             </div>
             <div id="cust-section-search" class="space-y-3">
-                <input type="text" id="cust-search-input" oninput="searchCustomers(this.value)" placeholder="Search by name or phone..." class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white focus:bg-black focus:ring-2 focus:ring-red-600">
+                <input type="text" id="cust-search-input" oninput="PosApp.searchCustomers(this.value)" placeholder="Search by name or phone..." class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white focus:bg-black focus:ring-2 focus:ring-red-600">
                 <div id="cust-search-results" class="space-y-2 max-h-60 overflow-y-auto">
                     <?php foreach ($customers as $c): ?>
                     <div onclick="PosApp.selectCustomer({ id: <?= $c['id'] ?>, name: '<?= addslashes($c['name']) ?>', phone: '<?= e($c['phone']) ?>', points: <?= (float)$c['loyalty_points'] ?>, isFirstOrder: <?= $c['is_first_order'] ? 'true' : 'false' ?> })" class="flex items-center justify-between p-3 border border-stone-800 rounded-xl hover:border-red-600 hover:bg-stone-800/80 cursor-pointer transition">
                         <div>
                             <h4 class="font-bold text-xs text-white"><?= e($c['name']) ?></h4>
                             <p class="text-[11px] text-stone-400"><?= e($c['phone']) ?></p>
+                            <?php if (substr((string)($c['dob'] ?? ''), 5, 5) === date('m-d')): ?>
+                            <span class="block mt-1 text-[10px] font-bold text-amber-300"><i class="fa-solid fa-cake-candles mr-1"></i>Happy Birthday!</span>
+                            <?php endif; ?>
                         </div>
                         <span class="text-xs font-extrabold text-red-400 bg-red-950/70 border border-red-900 px-2 py-0.5 rounded-lg"><?= number_format((float)$c['loyalty_points'], 2) ?> pts</span>
                     </div>
@@ -318,7 +390,7 @@ require_once __DIR__ . '/includes/header.php';
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-stone-300 mb-1">Date of Birth (Optional)</label>
-                    <input type="date" id="new_cust_dob" class="w-full px-3.5 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
+                    <input type="date" id="new_cust_dob" min="1900-01-01" max="<?= date('Y-m-d') ?>" class="w-full px-3.5 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
                 </div>
                 <button type="submit" class="w-full py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs shadow-md shadow-red-900/40 transition">Save & Assign Customer</button>
             </form>
@@ -326,99 +398,90 @@ require_once __DIR__ . '/includes/header.php';
     </div>
 </div>
 
+<!-- MODAL: KITCHEN NOTES -->
+<div id="order-notes-modal" class="modal-overlay fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
+    <div class="bg-stone-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-stone-800">
+        <div class="flex items-center justify-between pb-3 border-b border-stone-800">
+            <div>
+                <h3 class="font-extrabold text-white text-base">Special Instructions (Kitchen Notes)</h3>
+                <p class="mt-1 text-xs text-stone-400">Optional · applies to the whole order</p>
+            </div>
+            <button type="button" onclick="closeModal('order-notes-modal')" class="text-stone-400 hover:text-white p-1" aria-label="Close kitchen notes">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <div class="py-4">
+            <textarea id="pos-order-notes-input" rows="4" placeholder="Add a note for the kitchen..." class="w-full resize-y rounded-xl border border-stone-700 bg-stone-800 px-3.5 py-2.5 text-xs text-white placeholder-stone-500 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-600"></textarea>
+        </div>
+        <div class="flex gap-2 border-t border-stone-800 pt-3">
+            <button type="button" onclick="closeModal('order-notes-modal')" class="flex-1 rounded-xl bg-stone-800 py-2.5 text-xs font-bold text-stone-300 hover:bg-stone-700">Cancel</button>
+            <button type="button" onclick="PosApp.saveOrderNotes()" class="flex-1 rounded-xl bg-red-600 py-2.5 text-xs font-bold text-white hover:bg-red-500">Save Notes</button>
+        </div>
+    </div>
+</div>
+
 <!-- MODAL: DISCOUNT -->
 <div id="discount-modal" class="modal-overlay fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
-    <div class="bg-stone-900 rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-stone-800">
+    <div class="bg-stone-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-stone-800 max-h-[90vh] flex flex-col">
         <div class="flex items-center justify-between pb-3 border-b border-stone-800">
-            <h3 class="font-extrabold text-white text-base">Apply Order Discount</h3>
+            <h3 class="font-extrabold text-white text-base">Add Discount</h3>
             <button onclick="closeModal('discount-modal')" class="text-stone-400 hover:text-white p-1"><i class="fa-solid fa-xmark"></i></button>
         </div>
-        <div class="py-4 space-y-3">
+        <div class="py-4 space-y-4 flex-1 overflow-y-auto">
             <div>
-                <label class="block text-xs font-bold text-stone-300 mb-1">Standalone Promotion</label>
-                <select id="promotion_select" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
-                    <option value="">No promotion</option>
-                    <?php foreach ($activePromotions as $promotion): ?>
-                        <option value="<?= (int)$promotion['id'] ?>"><?= e($promotion['name']) ?> (<?= e($promotion['discount_type'] === 'fixed' ? $currency . ' ' . number_format($promotion['discount_value'], 2) : number_format($promotion['discount_value'], 2) . '%') ?>)</option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <div>
-                <label class="block text-xs font-bold text-stone-300 mb-1">Discount Mode</label>
+                <label class="block text-xs font-bold text-stone-300 mb-1">Additional Discount Mode</label>
                 <select id="discount_type_select" class="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-xl text-xs text-white">
                     <option value="percentage">Percentage (%)</option>
                     <option value="fixed">Fixed Amount (<?= $currency ?>)</option>
                 </select>
             </div>
             <div>
-                <label class="block text-xs font-bold text-stone-300 mb-1">Discount Value</label>
-                <input type="number" step="0.01" min="0" id="discount_val_input" value="0" class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-base font-bold text-white">
+                <label class="block text-xs font-bold text-stone-300 mb-1">Additional Discount Value</label>
+                <input type="number" step="0.01" min="0" max="99.99" id="discount_val_input" value="0" class="w-full px-3.5 py-2.5 bg-stone-800 border border-stone-700 rounded-xl text-base font-bold text-white">
             </div>
         </div>
-        <div class="flex gap-2">
+        <div class="flex gap-2 pt-3 border-t border-stone-800">
             <button type="button" onclick="closeModal('discount-modal')" class="flex-1 py-2.5 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold rounded-xl text-xs">Cancel</button>
             <button type="button" onclick="applyDiscountSettings()" class="flex-1 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs shadow-md">Apply</button>
         </div>
     </div>
 </div>
 
-<!-- MODAL: CHECKOUT & PAYMENT -->
+<!-- MODAL: SEND ORDER TO KITCHEN -->
 <div id="pos-checkout-modal" class="modal-overlay fixed inset-0 bg-black/80 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
     <div class="bg-stone-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-stone-800 max-h-[90vh] flex flex-col">
         <div class="flex items-center justify-between pb-3 border-b border-stone-800">
             <div>
-                <h3 class="font-extrabold text-white text-lg">Payment Checkout</h3>
-                <p class="text-xs text-stone-400">Select payment mode and complete transaction</p>
+                <h3 class="font-extrabold text-white text-lg">Send Order to Kitchen</h3>
+                <p class="text-xs text-stone-400">Payment will be collected after the customer finishes.</p>
             </div>
             <button onclick="closeModal('pos-checkout-modal')" class="text-stone-400 hover:text-white p-2"><i class="fa-solid fa-xmark text-lg"></i></button>
         </div>
         <div class="py-4 space-y-4 flex-1 overflow-y-auto">
             <div class="p-4 bg-gradient-to-r from-red-950 via-stone-900 to-black rounded-2xl text-white text-center shadow-lg border border-red-900/60">
-                <span class="text-xs font-bold text-red-400 uppercase tracking-widest">Total Payable</span>
+                <span class="text-xs font-bold text-red-400 uppercase tracking-widest">Order Total</span>
                 <h2 id="pay-modal-total" class="text-3xl font-black mt-1 text-white"><?= $currency ?> 0.00</h2>
             </div>
-            <div class="grid grid-cols-4 gap-2">
-                <button type="button" onclick="setCheckoutMethod('cash')" id="btn-pay-cash" class="pay-method-pill py-3 rounded-2xl border-2 border-red-600 bg-red-950/60 text-white font-bold text-xs flex flex-col items-center gap-1 transition">
-                    <i class="fa-solid fa-money-bill-wave text-lg text-red-400"></i><span>Cash</span>
-                </button>
-                <button type="button" onclick="setCheckoutMethod('card')" id="btn-pay-card" class="pay-method-pill py-3 rounded-2xl border-2 border-stone-800 bg-stone-800 text-stone-300 font-bold text-xs flex flex-col items-center gap-1 hover:border-red-600 transition">
-                    <i class="fa-solid fa-credit-card text-lg"></i><span>Card / POS</span>
-                </button>
-                <button type="button" onclick="setCheckoutMethod('upi')" id="btn-pay-upi" class="pay-method-pill py-3 rounded-2xl border-2 border-stone-800 bg-stone-800 text-stone-300 font-bold text-xs flex flex-col items-center gap-1 hover:border-red-600 transition">
-                    <i class="fa-solid fa-qrcode text-lg"></i><span>QR Pay</span>
-                </button>
-                <button type="button" onclick="setCheckoutMethod('split')" id="btn-pay-split" class="pay-method-pill py-3 rounded-2xl border-2 border-stone-800 bg-stone-800 text-stone-300 font-bold text-xs flex flex-col items-center gap-1 hover:border-red-600 transition">
-                    <i class="fa-solid fa-arrows-split-up-and-left text-lg"></i><span>Split Bill</span>
-                </button>
-            </div>
-            <div id="cash-payment-section" class="space-y-3">
-                <div>
-                    <label class="block text-xs font-bold text-stone-300 mb-1">Cash Tendered (<?= $currency ?>)</label>
-                    <input type="number" step="0.01" min="0" id="pay-cash-tendered" oninput="PosApp.calculateChange()" class="w-full px-4 py-3 bg-stone-800 border border-stone-700 rounded-xl text-xl font-black text-white focus:bg-black focus:ring-2 focus:ring-red-600">
-                </div>
-                <div id="pay-preset-buttons" class="grid grid-cols-4 gap-2"></div>
-                <div id="pay-change-box" class="p-3.5 rounded-2xl border bg-emerald-950/60 border-emerald-800 flex items-center justify-between">
-                    <span id="pay-change-label" class="text-xs font-bold text-stone-300">Change to Return:</span>
-                    <span id="pay-change-amount" class="text-2xl font-black text-emerald-400"><?= $currency ?> 0.00</span>
-                </div>
-            </div>
+            <p class="rounded-xl border border-stone-700 bg-stone-800/70 p-3 text-xs leading-relaxed text-stone-300">
+                The kitchen ticket will print now. The customer bill and payment will be handled later from Sales &amp; Orders.
+            </p>
         </div>
         <div class="pt-3 border-t border-stone-800 flex gap-2">
             <button type="button" onclick="closeModal('pos-checkout-modal')" class="flex-1 py-3.5 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold rounded-xl text-xs transition">Cancel</button>
-            <button type="button" id="pay-confirm-btn" onclick="PosApp.submitOrder(window.ACTIVE_PAY_METHOD || 'cash')" class="flex-2 py-3.5 bg-red-600 hover:bg-red-500 text-white font-black rounded-xl text-sm shadow-xl shadow-red-900/50 transition">
-                <i class="fa-solid fa-check mr-2"></i> Complete Sale & Print
+            <button type="button" id="pay-confirm-btn" onclick="PosApp.submitOrder()" class="flex-2 py-3.5 bg-red-600 hover:bg-red-500 text-white font-black rounded-xl text-sm shadow-xl shadow-red-900/50 transition">
+                <i class="fa-solid fa-paper-plane mr-2"></i> Send to Kitchen
             </button>
         </div>
     </div>
 </div>
 
-<!-- MODAL: THERMAL RECEIPT SUCCESS PREVIEW -->
+<!-- MODAL: KITCHEN TICKET SUCCESS PREVIEW -->
 <div id="receipt-success-modal" data-order-id="" class="modal-overlay fixed inset-0 bg-black/85 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
     <div class="bg-stone-900 rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-stone-800 flex flex-col">
         <div class="flex items-center justify-between pb-2 border-b border-stone-800">
             <div class="flex items-center gap-2">
                 <i class="fa-solid fa-circle-check text-emerald-400 text-lg"></i>
-                <h4 class="font-extrabold text-white text-sm">Receipt: <span id="receipt-invoice-no"></span></h4>
+                <h4 class="font-extrabold text-white text-sm">Kitchen Ticket: <span id="receipt-invoice-no"></span></h4>
             </div>
             <button onclick="closeModal('receipt-success-modal')" class="text-stone-400 hover:text-white p-1"><i class="fa-solid fa-xmark text-base"></i></button>
         </div>
@@ -427,8 +490,8 @@ require_once __DIR__ . '/includes/header.php';
         </div>
         <div class="pt-2 flex gap-2">
             <button onclick="closeModal('receipt-success-modal')" class="flex-1 py-2.5 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold rounded-xl text-xs">New Sale</button>
-            <button onclick="PosApp.printReceiptDirect(document.getElementById('receipt-success-modal').dataset.orderId)" class="flex-1 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs shadow-md">
-                <i class="fa-solid fa-print mr-1"></i> Print Both Copies
+            <button onclick="PosApp.printKitchenTicketDirect(document.getElementById('receipt-success-modal').dataset.orderId)" class="flex-1 py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs shadow-md">
+                <i class="fa-solid fa-print mr-1"></i> Print Kitchen Ticket
             </button>
         </div>
     </div>
@@ -460,34 +523,66 @@ require_once __DIR__ . '/includes/header.php';
         kitchenPrinter: 'XP-80C (copy 2)'
     };
 </script>
-<script src="<?= BASE_URL ?>/assets/js/pos.js"></script>
+<script src="<?= BASE_URL ?>/assets/js/pos.js?v=<?= filemtime(__DIR__ . '/assets/js/pos.js') ?>"></script>
 <script>
   document.addEventListener('DOMContentLoaded', () => {
     PosApp.init(window.POS_SETTINGS);
     <?php if ($preselectedTableId): ?>
       PosApp.selectTable(<?= $preselectedTableId ?>, "<?= addslashes($preselectedTableName) ?>");
     <?php endif; ?>
+
+    const discountModalEl = document.getElementById('discount-modal');
+    if (discountModalEl) {
+      const observer = new MutationObserver(() => {
+        if (!discountModalEl.classList.contains('hidden')) {
+          const discountTypeEl = document.getElementById('discount_type_select');
+          if (discountTypeEl) discountTypeEl.value = PosApp.state.discountType || 'percentage';
+          const discountValueEl = document.getElementById('discount_val_input');
+          if (discountValueEl) discountValueEl.value = PosApp.state.discountValue || 0;
+        }
+      });
+      observer.observe(discountModalEl, { attributes: true, attributeFilter: ['class'] });
+    }
   });
 
-  window.ACTIVE_PAY_METHOD = 'cash';
-  function setCheckoutMethod(method) {
-    window.ACTIVE_PAY_METHOD = method;
-    document.querySelectorAll('.pay-method-pill').forEach(b => {
-      b.className = 'pay-method-pill py-3 rounded-2xl border-2 border-stone-800 bg-stone-800 text-stone-300 font-bold text-xs flex flex-col items-center gap-1 hover:border-red-600 transition';
-    });
-    const activeBtn = document.getElementById('btn-pay-' + method);
-    if (activeBtn) {
-      activeBtn.className = 'pay-method-pill py-3 rounded-2xl border-2 border-red-600 bg-red-950/60 text-white font-bold text-xs flex flex-col items-center gap-1 transition';
-    }
-  }
-
   function applyDiscountSettings() {
-        PosApp.state.promotionId = document.getElementById('promotion_select').value;
-    PosApp.state.discountType = document.getElementById('discount_type_select').value;
-    PosApp.state.discountValue = parseFloat(document.getElementById('discount_val_input').value) || 0;
+    const calc = PosApp.getCalculations();
+    const discountType = document.getElementById('discount_type_select').value;
+    const discountValue = parseFloat(document.getElementById('discount_val_input').value) || 0;
+    const selectedPromotionIds = PosApp.state.promotionIds || [];
+
+    if (discountValue > 0 && calc.eligibleSubtotal <= 0) {
+      Toast.error('Discount cannot make the bill amount zero');
+      return;
+    }
+    if (discountType === 'percentage' && discountValue >= 100) {
+      Toast.error('Discount must leave an amount greater than zero');
+      return;
+    }
+    if (discountType === 'fixed') {
+      const minimumPayable = calc.minimumEligibleLine || 0.01;
+      const maximumFixedDiscount = Math.max(0, calc.eligibleSubtotal - minimumPayable);
+      if (discountValue > maximumFixedDiscount + 0.009) {
+        Toast.error(`Fixed discount is too high. Minimum payable: ${calc.minimumEligibleLine ? calc.minimumEligibleLine.toFixed(2) : '0.01'}`);
+        return;
+      }
+    }
+    if (selectedPromotionIds.length > 0 && discountValue > 0) {
+      Toast.error('A promotion cannot be combined with a separate order discount.');
+      return;
+    }
+    PosApp.state.discountType = discountType;
+    PosApp.state.discountValue = discountValue;
     PosApp.renderCart();
     closeModal('discount-modal');
-    Toast.success('Discount applied');
+    const count = selectedPromotionIds.length;
+    if (count > 0) {
+      Toast.success(count === 1 ? 'Promotion applied' : `${count} promotions applied`);
+    } else if (discountValue > 0) {
+      Toast.success('Discount applied');
+    } else {
+      Toast.info('Promotions cleared');
+    }
   }
 
   function switchCustomerTab(tab) {
